@@ -1819,6 +1819,14 @@ case "${SET_waze_turns:-0}" in
     1) WAZE_MODE=show ;;
     log|probe) WAZE_MODE=$SET_waze_turns ;;
 esac
+[[ -f "$WAZE_SRC/collect.sh" ]] && . "$WAZE_SRC/collect.sh"
+# The probe runs once: when it has been on the unit and saw a CarPlay map, this
+# run fetches what it found and takes it out again.
+if [[ "$WAZE_MODE" == probe && "$(cat "$WAZE_DST" 2>/dev/null)" == probe && ( -f /mnt/ota/modkit/Logs/waze_nav.log || -f /mnt/ota/modkit/Logs/waze_nav.log.old ) && -f "$WAZE_SRC/collect.sh" ]]; then
+    print "waze turns:        the probe is done, its logs and pictures go to the card and it is taken off the unit"
+    WAZE_MODE=""
+    WAZE_WHY="done"
+fi
 if [[ -n "$WAZE_MODE" ]]; then
     WAZE_WHY=""
     if [[ "$OEM" != "AU" ]]; then
@@ -1836,6 +1844,7 @@ if [[ -n "$WAZE_MODE" ]]; then
     fi
 fi
 if [[ -n "$WAZE_MODE" ]]; then
+    [[ -f "$WAZE_SRC/collect.sh" ]] && waze_collect pictures
     install_file "$WAZE_SRC/waze_nav" "$CLUSTER_DIR/waze_nav"
     install_file "$WAZE_SRC/waze_nav.sh" "$CLUSTER_DIR/waze_nav.sh"
     chmod 755 "$CLUSTER_DIR/waze_nav" "$CLUSTER_DIR/waze_nav.sh" 2>/dev/null
@@ -1863,6 +1872,7 @@ else
             cp -p "$CLUSTER_DIR/$wz" "$bk" && rm -f "$CLUSTER_DIR/$wz" && print "remove waze turns: $CLUSTER_DIR/$wz -> $bk" && note "remove $CLUSTER_DIR/$wz backup=$bk"
         fi
     done
+    [[ -f "$WAZE_SRC/collect.sh" ]] && waze_collect all
     [[ -z "${WAZE_WHY:-}" ]] && print "waze turns:        OFF (off by default; waze_turns=1 in settings.txt turns it on)"
 fi
 rm -f "$WAZE_STAGE"

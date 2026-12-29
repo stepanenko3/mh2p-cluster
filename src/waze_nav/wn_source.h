@@ -11,6 +11,9 @@ wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log);
 /* The picture now; 0 when there is one. It stays valid until the next call. */
 int wn_source_grab(wn_source *s, wn_image *out);
 void wn_source_close(wn_source *s);
-/* Writes what is known about displays and windows to the log (waze_turns=probe). */
+/* Writes the windows there are to the log (waze_turns=probe). */
 void wn_source_report(wn_source *s, FILE *log);
+/* The picture on the i-th of all displays, for the probe: 0 and out->px from malloc(); 1: none on this one (or it is
+ * the one that is read anyway); -1: no more displays. */
+int wn_source_other(wn_source *s, int i, wn_image *out, int *id, FILE *log);
 #endif

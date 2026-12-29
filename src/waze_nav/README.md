@@ -32,9 +32,14 @@ Waze can change its card at any time; then nothing is shown until the reader kno
 
 ## Modes
 
-`waze_turns=probe` and `log` show nothing. Both write `waze_nav.log`, which the next ModKit run copies to `Logs/` on the
-card; `probe` adds the displays and windows of the unit, the time a read takes and one picture of the cockpit
-(`waze_nav_picture.pgm`). That picture shows where the car is.
+`waze_turns=probe` and `log` show nothing. Both write `waze_nav.log` and keep pictures of the cockpit's display, as the
+reader saw them: with every new turn or card, and now and then. At most 160 of them and 50 MB, and never when the volume
+gets full (`wn_shot.h`). `probe` adds the displays and windows of the unit, the time a read takes and a picture of each
+other display every two minutes. The pictures show where the car is.
+
+The next ModKit run moves the pictures to `Logs/waze_shots/` on the card (`collect.sh`). After a `probe` that saw a CarPlay
+map it brings the logs as well and takes the program off the unit; one more run would install it again.
+`tools/unshot.c` turns a `.wns` into a `.pgm`.
 
 ## Build and test
 

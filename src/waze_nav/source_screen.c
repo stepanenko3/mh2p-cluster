@@ -91,45 +91,52 @@ int wn_source_grab(wn_source *s, wn_image *out) {
     return 0;
 }
 
-/* Can the other displays be read as well, and is there a picture on them? Numbers only, no picture is kept. */
-static void report_displays(wn_source *s, FILE *log) {
-    int i;
-    for (i = 0; i < s->n; i++) {
-        int id = -1, sz[2] = { 0, 0 }, fmt = SCREEN_FORMAT_RGBA8888, usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE, stride = 0, rc, x, y;
-        screen_pixmap_t pix = NULL;
-        screen_buffer_t buf = NULL;
-        void *p = NULL;
-        struct timeval a, b;
-        screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_ID, &id);
-        screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_SIZE, sz);
-        if (sz[0] < 64 || sz[1] < 64 || sz[0] > 4096 || sz[1] > 4096 || screen_create_pixmap(&pix, s->ctx) != 0) continue;
-        screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_FORMAT, &fmt);
-        screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_USAGE, &usage);
-        screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_BUFFER_SIZE, sz);
-        if (screen_create_pixmap_buffer(pix) == 0
-            && screen_get_pixmap_property_pv(pix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&buf) == 0
-            && screen_get_buffer_property_pv(buf, SCREEN_PROPERTY_POINTER, &p) == 0 && p
-            && screen_get_buffer_property_iv(buf, SCREEN_PROPERTY_STRIDE, &stride) == 0 && stride >= sz[0] * 4) {
-            long sum = 0, n = 0;
-            int lo = 255, hi = 0;
-            gettimeofday(&a, NULL);
-            rc = screen_read_display(s->all[i], buf, 0, NULL, 0);
-            gettimeofday(&b, NULL);
-            for (y = 0; rc == 0 && y < sz[1]; y += 8) for (x = 0; x < sz[0]; x += 8) {
-                int g = ((const uint8_t *)p)[(size_t)y * stride + x * 4 + 1];
-                sum += g; n++;
-                if (g < lo) lo = g;
-                if (g > hi) hi = g;
+/* Can the other displays be read as well, and is there a picture on them? The i-th of them; see wn_source.h. */
+int wn_source_other(wn_source *s, int i, wn_image *out, int *id, FILE *log) {
+    int sz[2] = { 0, 0 }, fmt = SCREEN_FORMAT_RGBA8888, usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE, stride = 0, rc = -1, x, y;
+    screen_pixmap_t pix = NULL;
+    screen_buffer_t buf = NULL;
+    void *p = NULL;
+    uint8_t *luma = NULL;
+    struct timeval a, b;
+    if (i < 0 || i >= s->n) return -1;
+    *id = -1;
+    screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_ID, id);
+    screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_SIZE, sz);
+    if (s->all[i] == s->disp || sz[0] < 64 || sz[1] < 64 || sz[0] > 4096 || sz[1] > 4096 || screen_create_pixmap(&pix, s->ctx) != 0) return 1;
+    screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_FORMAT, &fmt);
+    screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_USAGE, &usage);
+    screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_BUFFER_SIZE, sz);
+    if (screen_create_pixmap_buffer(pix) == 0
+        && screen_get_pixmap_property_pv(pix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&buf) == 0
+        && screen_get_buffer_property_pv(buf, SCREEN_PROPERTY_POINTER, &p) == 0 && p
+        && screen_get_buffer_property_iv(buf, SCREEN_PROPERTY_STRIDE, &stride) == 0 && stride >= sz[0] * 4
+        && (luma = (uint8_t *)malloc((size_t)sz[0] * sz[1])) != NULL) {
+        int lo = 255, hi = 0;
+        gettimeofday(&a, NULL);
+        rc = screen_read_display(s->all[i], buf, 0, NULL, 0);
+        gettimeofday(&b, NULL);
+        for (y = 0; rc == 0 && y < sz[1]; y++) {
+            const uint8_t *q = (const uint8_t *)p + (size_t)y * stride;
+            uint8_t *o = luma + (size_t)y * sz[0];
+            for (x = 0; x < sz[0]; x++, q += 4) {
+                o[x] = (uint8_t)((29 * q[0] + 150 * q[1] + 77 * q[2]) >> 8);
+                if (o[x] < lo) lo = o[x];
+                if (o[x] > hi) hi = o[x];
             }
-            fprintf(log, "screen: display %d read: %d, %ld ms, green %d to %d, mean %ld\n", id, rc,
-                    (long)(b.tv_sec - a.tv_sec) * 1000 + (long)(b.tv_usec - a.tv_usec) / 1000, n ? lo : 0, hi, n ? sum / n : 0);
-        } else fprintf(log, "screen: display %d: no buffer, errno %d\n", id, errno);
-        screen_destroy_pixmap(pix);
-        fflush(log);
-    }
+        }
+        fprintf(log, "screen: display %d, %dx%d, read: %d, %ld ms, grey %d to %d\n", *id, sz[0], sz[1], rc,
+                (long)(b.tv_sec - a.tv_sec) * 1000 + (long)(b.tv_usec - a.tv_usec) / 1000, lo, hi);
+        if (hi - lo < 16) rc = 1;               /* nothing on it */
+    } else fprintf(log, "screen: display %d: no buffer, errno %d\n", *id, errno);
+    screen_destroy_pixmap(pix);
+    fflush(log);
+    if (rc != 0) { free(luma); return 1; }
+    out->px = luma; out->w = out->stride = sz[0]; out->h = sz[1];
+    return 0;
 }
 
-/* The windows the display manager hears of in five seconds, then the displays. */
+/* The windows the display manager hears of in five seconds. */
 void wn_source_report(wn_source *s, FILE *log) {
     screen_window_t seen[48];
     screen_event_t ev = NULL;
@@ -163,5 +170,4 @@ void wn_source_report(wn_source *s, FILE *log) {
     fprintf(log, "screen: %d windows heard of\n", n);
     screen_destroy_event(ev);
     fflush(log);
-    report_displays(s, log);
 }

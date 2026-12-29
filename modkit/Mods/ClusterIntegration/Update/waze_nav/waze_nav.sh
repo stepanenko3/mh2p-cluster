@@ -13,6 +13,9 @@
 # start in which no CarPlay map ran only writes the short waze_nav-idle.log,
 # so it does not push out the log of a drive.
 #
+# probe and log keep pictures of the cockpit in the folder waze_shots there (at
+# most 192, 50 MB); the installer moves them to the card.
+#
 # Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
 
 DIR=${WAZE_NAV_DIR:-/eso/bin/apps/cluster}
@@ -69,7 +72,9 @@ while [[ -f "$MARK" ]]; do
         "$DIR/waze_nav" --cleanup --state="$STATE" 2>/dev/null
         print "waze_nav.sh: start $n, mode $mode" >> "$LOG"
         t0=$SECONDS
-        "$DIR/waze_nav" --mode=$mode --state="$STATE" --log="$LOG" --picture="$KEEP/waze_nav_picture.pgm" >/dev/null 2>> "$LOG"
+        shots=""
+        [[ $mode != show && -d "$KEEP" ]] && shots="--shots=$KEEP/waze_shots"
+        "$DIR/waze_nav" --mode=$mode --state="$STATE" --log="$LOG" $shots >/dev/null 2>> "$LOG"
         rc=$?
         up=$((SECONDS - t0))
         "$DIR/waze_nav" --cleanup --state="$STATE" 2>/dev/null

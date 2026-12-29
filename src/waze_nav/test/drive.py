@@ -107,11 +107,11 @@ subprocess.run([tool, "--cleanup", "--state=" + P("state")], check=True); expect
 phone("Waze", 0); p = run("show"); expect("started again", (1, 150), 8)
 p.send_signal(signal.SIGTERM); checks += 1; bad += p.wait(10) != 0; expect("ended", None, .3)
 for mode in ("log", "probe"):
-    phone("Waze", 0); before = open(P("state")).read(); p = run(mode, "--picture=" + P("pic")); time.sleep(6)
+    phone("Waze", 0); before = open(P("state")).read(); p = run(mode, "--shots=" + P("shots")); time.sleep(10)
     p.send_signal(signal.SIGTERM); p.wait(10); checks += 1
     if open(P("state")).read() != before: bad += 1; print("FAIL %s wrote the state file" % mode)
 checks += 1; log = open(P("log")).read()
-if "would show" not in log or not os.path.exists(P("pic")): bad += 1; print("FAIL log or picture missing")
+if "would show" not in log or not os.listdir(P("shots")): bad += 1; print("FAIL log or picture missing")
 if bad or "-v" in args: print(log[-6000:])
 print("drive: %d checks, %d failed" % (checks, bad))
 sys.exit(bad != 0)

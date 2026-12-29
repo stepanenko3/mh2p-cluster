@@ -17,11 +17,11 @@ docker run --rm --platform linux/amd64 -v "$PWD/..":/src -w /src/waze_nav -e V="
   mkdir -p out
   $Q-gcc -shared -fPIC -I../maneuver_render/mh2p -Wl,-soname,libscreen.so.1 ../maneuver_render/mh2p/screen_stub.c -o out/libscreen.so
   $Q-gcc -std=gnu99 -O2 -Wall -Wextra "-DWN_VERSION=\"$V\"" -o out/waze_nav \
-    main.c wn_reader.c wn_filter.c wn_state.c source_screen.c -lgcc -Lout -lscreen -lm
+    main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c source_screen.c -lgcc -Lout -lscreen -lm
   $Q-strip out/waze_nav'
 DEST=../../modkit/Mods/ClusterIntegration/Update/waze_nav
 mkdir -p "$DEST"
-cp out/waze_nav waze_nav.sh NOTICE.txt "$DEST/"
+cp out/waze_nav waze_nav.sh collect.sh NOTICE.txt "$DEST/"
 cp ../maneuver_render/COPYING "$DEST/COPYING"
 cp tools/Inter-OFL.txt "$DEST/FONT-OFL.txt"
 chmod 755 "$DEST/waze_nav" "$DEST/waze_nav.sh"

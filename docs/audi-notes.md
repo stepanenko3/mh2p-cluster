@@ -252,7 +252,7 @@ The reader was also run on real pictures that people had posted publicly (kept o
 
 Cards seen in real pictures of Waze on whole CarPlay screens (computer only): black with small corners and one to six lines of street, with the grey strip "and then" under a square foot, and on the CarPlay Dashboard a card that lets the wallpaper through. The reader takes all of these; a box with sharp corners is somebody else's and shows nothing. Narrow cards have the icon above the distance (seen with the arrival flag and with a numbered roundabout). The lanes card without a turn stays silent. The X of a button beside a distance once read as a U-turn; a U-turn has to be one bow at its top. Once a card is found the next pictures are searched around it, every eighth whole; while none is in sight each picture gets three of the nine ways to look for one, so a new card can take two pictures more.
 
-Installer: `waze_turns=1`, `log` or `probe` installs `waze_nav`, `waze_nav.sh` and the marker `waze_turns` holding the mode (`show`, `log`, `probe`); the Persist script starts `waze_nav.sh`. Audi only, with the CarPlay map only. `0` or no line takes all of it out.
+Installer: `waze_turns=1`, `log` or `probe` installs `waze_nav`, `waze_nav.sh` and the marker `waze_turns` holding the mode (`show`, `log`, `probe`); the Persist script starts `waze_nav.sh`. Audi only, with the CarPlay map only. `0` or no line takes all of it out. `probe` runs once: the next run finds its log, moves logs and pictures from `/mnt/ota/modkit/Logs` to the card and takes it out (the ModKit itself copies that folder but leaves it on the unit: the `*` in its `rm -rf` is inside the quotes).
 
 ### Turn animation (trial, `turn_animation` in settings.txt)
 

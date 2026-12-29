@@ -3,7 +3,9 @@
  *   unit record TURN ANGLE METRES ID   prints a record (for the JAR parser test)
  * The phone's writer is played as dio_cluster.so writes: file held open, ftruncate(0), lseek(0), one write. */
 #include "../wn_filter.h"
+#include "../wn_shot.h"
 #include "../wn_state.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -186,6 +188,66 @@ static void race_test(int ms) {
     OK(ours > 50 && theirs > 50 && mixed == 0, "a mix was read");
 }
 
+/* Pictures packed and back, whatever is in them; broken files; the limits. */
+static void shot_tests(void) {
+    static const int sizes[][3] = { { 1920, 720, 1920 }, { 64, 64, 80 }, { 1, 1, 1 }, { 1, 50, 3 }, { 77, 1, 77 }, { 333, 41, 400 } };
+    char dir[300], p[400];
+    unsigned k, kind, seed = 7;
+    long n;
+    int i, x, y;
+    wn_shots s;
+    wn_reading r;
+    wn_image im;
+    struct stat st;
+    uint8_t *px = NULL;
+    FILE *log = fopen("/dev/null", "w");
+    for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) for (kind = 0; kind < 5; kind++) {
+        wn_image back = { NULL, 0, 0, 0 };
+        uint8_t *b;
+        im.w = sizes[k][0]; im.h = sizes[k][1]; im.stride = sizes[k][2];
+        free(px); px = (uint8_t *)malloc((size_t)im.stride * im.h); im.px = px;
+        for (y = 0; y < im.h; y++) for (x = 0; x < im.stride; x++) {
+            seed = seed * 1103515245 + 12345;
+            px[y * im.stride + x] = kind == 0 ? 0 : kind == 1 ? seed >> 16 : kind == 2 ? (x + y) / 9 : kind == 3 ? (x / 7 + y / 5) % 2 * 255
+                : (x / 40 % 3 * 80 + (seed >> 28 == 0));
+        }
+        b = wn_shot_pack(&im, &n);
+        i = b && wn_shot_unpack(b, n, &back) == 0 && back.w == im.w && back.h == im.h;
+        for (y = 0; i && y < im.h; y++) i = !memcmp(back.px + (size_t)y * back.stride, px + (size_t)y * im.stride, (size_t)im.w);
+        OK(i, "picture %u kind %u", k, kind);
+        if (b && n > 40) {
+            wn_image cut = { NULL, 0, 0, 0 };
+            OK(wn_shot_unpack(b, n / 2, &cut) != 0, "half a file");
+            for (x = 0; x < 20; x++) { seed = seed * 1103515245 + 12345; b[8 + (seed >> 8) % (n - 8)] ^= (uint8_t)(1 + (seed >> 24) % 255); }
+            if (wn_shot_unpack(b, n, &cut) == 0) free((void *)cut.px);      /* no crash */
+        }
+        free(b); free((void *)back.px);
+    }
+    snprintf(dir, sizeof(dir), "%s.d", path);
+    im.w = im.stride = 64; im.h = 64; free(px); im.px = px = (uint8_t *)calloc(64, 64);
+    memset(&r, 0, sizeof(r));
+    wn_shots_open(&s, dir);
+    wn_shots_look(&s, &im, &r, 1000, log); OK(s.count == 1, "the first");
+    wn_shots_look(&s, &im, &r, 9000, log); OK(s.count == 1, "nothing new");
+    r.status = WN_OK; r.turn = WN_LEFT; wn_shots_look(&s, &im, &r, 9400, log); OK(s.count == 2, "a turn");
+    r.meters = 90; wn_shots_look(&s, &im, &r, 13000, log); OK(s.count == 2, "only the distance");
+    r.turn = WN_RIGHT; wn_shots_look(&s, &im, &r, 11000, log); OK(s.count == 2, "too soon");
+    wn_shots_look(&s, &im, &r, 13400, log); OK(s.count == 3, "but not lost");
+    wn_shots_look(&s, &im, &r, 33500, log); OK(s.count == 4, "now and then");
+    wn_shots_open(&s, dir); OK(s.count == 4 && s.bytes > 0, "counted at the next start: %d", s.count);
+    for (i = 0; i < 50; i++) wn_shots_other(&s, &im, 1, log);
+    OK(s.others == WN_SHOTS_OTHERS && s.count == 4, "other displays %d", s.others);
+    wn_shots_open(&s, dir); OK(s.count == 4 && s.others == WN_SHOTS_OTHERS, "both counted");
+    for (i = 0; i < 1000; i++) { r.turn = i % 2 ? WN_LEFT : WN_RIGHT; wn_shots_look(&s, &im, &r, 100000 + i * 20000LL, log); }
+    OK(s.count == WN_SHOTS_MAX, "no more than %d: %d", WN_SHOTS_MAX, s.count);
+    { DIR *d = opendir(dir); struct dirent *e; int files = 0;
+      while (d && (e = readdir(d))) if (e->d_name[0] == 'p' || e->d_name[0] == 'd') { snprintf(p, sizeof(p), "%s/%s", dir, e->d_name); if (!stat(p, &st) && st.st_size) files++; unlink(p); }
+      if (d) closedir(d);
+      OK(files == WN_SHOTS_MAX + WN_SHOTS_OTHERS, "%d files", files); }
+    rmdir(dir);
+    free(px); fclose(log);
+}
+
 int main(int argc, char **argv) {
     if (argc == 6 && !strcmp(argv[1], "record")) {
         wn_state s; wn_shown t; char b[4096];
@@ -196,7 +258,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     snprintf(path, sizeof(path), "%s/waze_nav_unit.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    filter_tests(); state_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
+    filter_tests(); state_tests(); shot_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
     unlink(path);
     printf("%d checks, %d failed\n", all, bad);
     return bad != 0;

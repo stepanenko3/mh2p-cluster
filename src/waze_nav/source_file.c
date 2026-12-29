@@ -2,6 +2,7 @@
  * is a failed read. Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later. */
 #include "wn_source.h"
 #include <stdlib.h>
+#include <string.h>
 
 struct wn_source { const char *dir; int i; uint8_t *px; };
 
@@ -30,3 +31,15 @@ int wn_source_grab(wn_source *s, wn_image *out) {
 
 void wn_source_close(wn_source *s) { if (s) { free(s->px); free(s); } }
 void wn_source_report(wn_source *s, FILE *log) { fprintf(log, "source: files in %s\n", s->dir); }
+
+/* on a computer: one other display, with the first picture on it */
+int wn_source_other(wn_source *s, int i, wn_image *out, int *id, FILE *log) {
+    size_t n;
+    (void)log;
+    if (i > 0) return -1;
+    s->i = 0; *id = 0;
+    if (wn_source_grab(s, out) != 0) return 1;
+    n = (size_t)out->w * out->h;
+    out->px = (const uint8_t *)memcpy(malloc(n), out->px, n);
+    return 0;
+}

@@ -3,16 +3,17 @@
  * display. Waze sends the car no turns; its card is in the CarPlay map.
  *
  *   waze_nav --mode=probe|log|show [options]
- *     probe  shows nothing: displays, one picture, how long a read takes, what happens to the state file
+ *     probe  shows nothing: displays, pictures (--shots=FOLDER), how long a read takes, what happens to the state file
  *     log    shows nothing, logs what it would show
  *     show   writes the turn to the state file while Waze guides
  *   waze_nav --cleanup [--state=FILE]     takes back a record left behind by a crash
  *
- * It only ever writes the state file of the phone's guidance, its log and (probe) one picture.
+ * It only ever writes the state file of the phone's guidance, its log and (probe, log) pictures, within the limits of wn_shot.h.
  *
  * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
  */
 #include "wn_filter.h"
+#include "wn_shot.h"
 #include "wn_source.h"
 #include "wn_state.h"
 #include <signal.h>
@@ -46,15 +47,6 @@ static long g_left = 450000;            /* bytes the log may still grow; waze_na
     g_left -= fprintf(g_log, "%02d:%02d:%02d ", m_->tm_hour, m_->tm_min, m_->tm_sec); \
     g_left -= fprintf(g_log, __VA_ARGS__); fputc('\n', g_log); fflush(g_log); } } while (0)
 
-static int save_picture(const char *path, const wn_image *im) {
-    FILE *f = fopen(path, "wb");
-    int y;
-    if (!f) return -1;
-    fprintf(f, "P5\n%d %d\n255\n", im->w, im->h);
-    for (y = 0; y < im->h; y++) fwrite(im->px + (size_t)y * im->stride, 1, (size_t)im->w, f);
-    return fclose(f);
-}
-
 static int same(const wn_shown *a, const wn_shown *b) {
     return a->active == b->active && a->turn == b->turn && a->angle == b->angle && a->meters == b->meters && a->id == b->id;
 }
@@ -66,18 +58,19 @@ static const char *opt(const char *a, const char *name) {
 
 int main(int argc, char **argv) {
     const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
-    const char *mode = "", *src = "2", *log_path = NULL, *picture = NULL, *v;
+    const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *v;
     wn_rect area = { 0, 0, 0, 0 };
     int cleanup = 0, every = 400, seconds = 0, tick = 10, i, show, probe;
     wn_source *source = NULL;
     wn_reader *reader = NULL;
     wn_filter filter;
     static wn_state state;
+    static wn_shots shots;
     wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
     wn_reading rd, last_rd;
-    long long start, t, next_frame = 0, next_alive = 0, free_since = -1, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
+    long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
     long frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0;
-    int alive = 0, mine = 0, pictures = 0, odd_logged = 0, reported = 0;
+    int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
     clock_t cpu0;
 
@@ -88,7 +81,7 @@ int main(int argc, char **argv) {
         else if ((v = opt(argv[i], "--video"))) video = v;
         else if ((v = opt(argv[i], "--source"))) src = v;
         else if ((v = opt(argv[i], "--log"))) log_path = v;
-        else if ((v = opt(argv[i], "--picture"))) picture = v;
+        else if ((v = opt(argv[i], "--shots"))) shots_dir = v;
         else if ((v = opt(argv[i], "--every"))) every = atoi(v);
         else if ((v = opt(argv[i], "--seconds"))) seconds = atoi(v);
         else if ((v = opt(argv[i], "--area")) && sscanf(v, "%d,%d,%d,%d", &area.x, &area.y, &area.w, &area.h) == 4) ;
@@ -113,6 +106,7 @@ int main(int argc, char **argv) {
     wn_filter_init(&filter, 1000 + (int)(time(NULL) % 20000));
     memset(&last_rd, 0, sizeof(last_rd));
     memset(&put, 0, sizeof(put));
+    if (shots_dir && !show) wn_shots_open(&shots, shots_dir);
     start = now_ms();
     next_report = start + 60000;
     cpu0 = clock();
@@ -178,15 +172,22 @@ int main(int argc, char **argv) {
                     odd_logged++;
                     LOG("icon not known:\n%s", art);
                 }
-                /* one picture: the first with a card, which takes the place of the one saved without */
-                if (probe && picture && pictures < 2 && (rd.status >= WN_NO_ICON || (!pictures && frames >= 100))) {
-                    pictures = rd.status >= WN_NO_ICON ? 2 : 1;
-                    LOG("picture %dx%d saved: %d", im.w, im.h, save_picture(picture, &im));
-                }
+                if (shots_dir && !show) wn_shots_look(&shots, &im, &rd, t, g_log);
                 last_rd = rd;
                 if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
                 /* after the first pictures: whatever happens in here, those are logged */
                 if (probe && frames >= 20 && !reported++) { alarm(20); wn_source_report(source, g_log); }
+                /* what the other displays show: right after that, then every two minutes */
+                if (probe && shots_dir && reported && t >= next_others && shots.others < WN_SHOTS_OTHERS && !shots.stopped) {
+                    wn_image other;
+                    int k, rc, id = 0;
+                    next_others = t + 120000;
+                    for (k = 0; k < 16; k++) {
+                        alarm(20);
+                        if ((rc = wn_source_other(source, k, &other, &id, g_log)) < 0) break;
+                        if (rc == 0) { wn_shots_other(&shots, &other, id, g_log); free((void *)other.px); }
+                    }
+                }
             } else if (source) {
                 memset(&rd, 0, sizeof(rd));
                 if (!fails++) LOG("the display could not be read");

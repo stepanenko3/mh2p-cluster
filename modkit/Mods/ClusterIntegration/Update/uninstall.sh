@@ -335,6 +335,10 @@ if [[ -f "$CLUSTER_DIR/waze_nav" ]]; then
     backup_and_remove "$CLUSTER_DIR/waze_nav"
 fi
 [[ -f "$CLUSTER_DIR/waze_nav.sh" ]] && backup_and_remove "$CLUSTER_DIR/waze_nav.sh"
+if [[ -f "$MOD_PATH/waze_nav/collect.sh" ]]; then
+    . "$MOD_PATH/waze_nav/collect.sh"
+    waze_collect all
+fi
 # The navigation hook (nav_box.txt): the dependency comes out of the
 # navigation's libwatchdog.so first, then dog.so goes (navhook/navhook.sh).
 if [[ -f "$MOD_PATH/navhook/navhook.sh" ]]; then

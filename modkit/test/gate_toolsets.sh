@@ -505,6 +505,19 @@ printf 'carplay_map=1\nturn_box=1\ncarplay_turns=0\nwaze_turns=1\n' > "$SF"; out
 [[ "$(cat $WT 2>/dev/null)" == show ]] && echo "$out" | grep -q 'waze turns:        WARN the CarPlay turn data is off' && res "S waze_turns=1 with carplay_turns=0: said" PASS || { res "S waze_turns, carplay_turns=0" FAIL; echo "$out" | grep 'waze'; }
 printf 'carplay_map=1\nturn_box=1\nwaze_turns=0\n' > "$SF"; out=$(run)
 [[ ! -e $WT && ! -e $AC/waze_nav && ! -e $AC/waze_nav.sh ]] && ls "$MOD_PATH"/Backup/waze_nav.backup.* >/dev/null 2>&1 && echo "$out" | grep -q 'waze turns:        OFF' && res "S waze_turns=0: all of it out again" PASS || { res "S waze_turns=0" FAIL; ls $AC; echo "$out" | grep 'waze'; }
+# the probe: installed by the first run, fetched and taken out by the next one, once it saw a CarPlay map
+KL=/mnt/ota/modkit/Logs; CL="${MEDIA_PATH:-${MOD_PATH%/Mods/*}}/Logs"; rm -rf "$KL"/waze_* "$CL"/waze_*; mkdir -p "$KL"
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=probe\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == probe && -x $AC/waze_nav ]] && res "S waze_turns=probe: installed" PASS || { res "S waze_turns=probe" FAIL; echo "$out" | grep 'waze'; }
+echo idle > "$KL/waze_nav-idle.log"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == probe && -x $AC/waze_nav ]] && res "S probe that saw no CarPlay map yet: stays" PASS || { res "S probe stays" FAIL; echo "$out" | grep 'waze'; }
+mkdir -p "$KL/waze_shots"; echo log > "$KL/waze_nav.log"; echo one > "$KL/waze_shots/p0001_x.wns"; echo other > "$KL/waze_shots/d0_01_x.wns"; echo keep > "$KL/hud-feed.log"; out=$(run)
+[[ ! -e $WT && ! -e $AC/waze_nav && ! -e $AC/waze_nav.sh && ! -e $KL/waze_shots && ! -e $KL/waze_nav.log && ! -e $KL/waze_nav-idle.log && -f $KL/hud-feed.log ]] && [[ "$(cat "$CL/waze_shots/p0001_x.wns")" == one && "$(cat "$CL/waze_shots/d0_01_x.wns")" == other && "$(cat "$CL/waze_nav.log")" == log ]] && echo "$out" | grep -q 'waze turns:        the probe is done' && echo "$out" | grep -q 'waze turns:        4 logs and pictures moved' && res "S probe done: logs and pictures on the card, nothing left on the unit" PASS || { res "S probe done" FAIL; ls -R "$KL" "$CL"; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=log\n' > "$SF"; mkdir -p "$KL/waze_shots"; echo two > "$KL/waze_shots/p0002_x.wns"; rm -rf "$CL/waze_shots"; echo file > "$CL/waze_shots"; out=$(run)
+[[ -f $KL/waze_shots/p0002_x.wns ]] && echo "$out" | grep -q 'waze turns:        WARN 1 files could not be copied' && res "S pictures that cannot be copied stay on the unit" PASS || { res "S pictures not copied" FAIL; echo "$out" | grep 'waze'; }
+rm -f "$CL/waze_shots"; printf 'carplay_map=1\nturn_box=1\nwaze_turns=0\n' > "$SF"; out=$(run)
+[[ ! -e $KL/waze_shots && -f $CL/waze_shots/p0002_x.wns && ! -e $AC/waze_nav ]] && res "S waze_turns=0 brings the pictures along" PASS || { res "S waze_turns=0, pictures" FAIL; echo "$out" | grep 'waze'; }
+rm -rf "$KL"/waze_* "$CL"/waze_* "$KL/hud-feed.log"
 rm -f $NV/libarcore.so
 navsetup MH2p_ER_AUG35_P2718 4 47516812; standin; printf 'turn_box=1\nturn_box_on_map=0\ndestination_flag=1\n' > "$SF"; out=$(run)
 echo "$out" | grep -q 'nav box:           ignored (turn_box works on Audi software P2711 and P2873 only' && echo "$out" | grep -q 'carplay turns:     OFF' && noswitch && cmp -s $NV/libwatchdog.so "$SCR/wd.orig" && res "S another Audi software: the box from settings.txt is ignored, nothing changed" PASS || { res "S P2718" FAIL; echo "$out" | grep -E 'nav box|carplay turns'; }
