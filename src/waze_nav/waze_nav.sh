@@ -62,6 +62,14 @@ if [[ -d "$KEEP" ]]; then
         ) >/dev/null 2>&1 &
 fi
 
+# probe and log also keep a record of the unit: load, memory, programs that come
+# and go, and the ends of the mod's own logs (wn_health.c). It ends with the marker.
+mode=""
+read mode < "$MARK"
+case "$mode" in
+        probe|log) [[ -d "$KEEP" ]] && "$DIR/waze_nav" --mode=health --dir="$KEEP" --from="$TMPD" --while="$MARK" >/dev/null 2>&1 & ;;
+esac
+
 n=0
 pause=$STEP
 while [[ -f "$MARK" ]]; do

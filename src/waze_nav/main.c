@@ -6,6 +6,7 @@
  *     probe  shows nothing: displays, pictures (--shots=FOLDER), how long a read takes, what happens to the state file
  *     log    shows nothing, logs what it would show
  *     show   writes the turn to the state file while Waze guides
+ *   waze_nav --mode=health --dir=FOLDER [--while=FILE] [--from=/tmp]     load, memory and programs of the unit (wn_health.c)
  *   waze_nav --cleanup [--state=FILE]     takes back a record left behind by a crash
  *
  * It only ever writes the state file of the phone's guidance, its log and (probe, log) pictures, within the limits of wn_shot.h.
@@ -13,6 +14,7 @@
  * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
  */
 #include "wn_filter.h"
+#include "wn_health.h"
 #include "wn_shot.h"
 #include "wn_source.h"
 #include "wn_state.h"
@@ -29,7 +31,7 @@
 #define WN_VERSION "dev"
 #endif
 
-static volatile sig_atomic_t g_stop;
+static volatile int g_stop;
 static void on_stop(int s) { (void)s; g_stop = 1; }
 /* A read that hangs: leave; waze_nav.sh takes our record back and starts anew. */
 static void on_alarm(int s) { (void)s; _exit(75); }
@@ -69,7 +71,7 @@ static const char *opt(const char *a, const char *name) {
 
 int main(int argc, char **argv) {
     const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
-    const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *v;
+    const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *dir = NULL, *from = "/tmp", *mark = NULL, *v;
     wn_rect area = { 0, 0, 0, 0 };
     int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, tick = 10, i, show, probe;
     wn_source *source = NULL;
@@ -80,7 +82,8 @@ int main(int argc, char **argv) {
     wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
     wn_reading rd, last_rd;
     long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, busy_at = 0, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
-    long frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0;
+    long frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
+    long long read0 = 0, find0 = 0, slowest0 = 0;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
     clock_t cpu0;
@@ -93,6 +96,9 @@ int main(int argc, char **argv) {
         else if ((v = opt(argv[i], "--source"))) src = v;
         else if ((v = opt(argv[i], "--log"))) log_path = v;
         else if ((v = opt(argv[i], "--shots"))) shots_dir = v;
+        else if ((v = opt(argv[i], "--dir"))) dir = v;
+        else if ((v = opt(argv[i], "--from"))) from = v;
+        else if ((v = opt(argv[i], "--while"))) mark = v;
         else if ((v = opt(argv[i], "--every"))) every = atoi(v);
         else if ((v = opt(argv[i], "--seconds"))) seconds = atoi(v);
         else if ((v = opt(argv[i], "--area")) && sscanf(v, "%d,%d,%d,%d", &area.x, &area.y, &area.w, &area.h) == 4) ;
@@ -103,6 +109,12 @@ int main(int argc, char **argv) {
     if (cleanup) {
         st = wn_state_poll(&state);
         return (st == WN_ST_OURS || st == WN_ST_MIXED) && wn_state_clear(&state) != 0 ? 1 : 0;
+    }
+    if (!strcmp(mode, "health") && dir) {
+        (void)!nice(5);
+        signal(SIGTERM, on_stop); signal(SIGINT, on_stop); signal(SIGHUP, on_stop);
+        signal(SIGALRM, on_alarm);
+        return wn_health_run(dir, from, mark, session, video, every >= 1000 ? every / 1000 : 10, seconds, &g_stop);
     }
     show = !strcmp(mode, "show");
     probe = !strcmp(mode, "probe");
@@ -179,9 +191,10 @@ int main(int argc, char **argv) {
                 b = now_ms();
                 read_ms += a - t; find_ms += b - a; frames++;
                 if (b - t > slowest) slowest = b - t;
-                /* a tenth of one core at most, so 5 looks a second only where one takes 20 ms or less */
+                if (b - t > slowest0) slowest0 = b - t;
+                /* a tenth of one core at most (probe: a quarter), so 5 looks a second only where one takes 20 ms or less */
                 cost = cost < 0 ? (int)(b - t) : (cost * 7 + (int)(b - t) + 4) / 8;
-                pace = probe || cost * 10 > every ? every : cost * 10 < 200 ? (every < 200 ? every : 200) : cost * 10;
+                pace = probe ? (cost * 4 > every ? cost * 4 : every) : cost * 10 > every ? every : cost * 10 < 200 ? (every < 200 ? every : 200) : cost * 10;
                 if (rd.status == WN_OK) oks++;
                 if (rd.status != last_rd.status || rd.turn != last_rd.turn || rd.meters != last_rd.meters)
                     LOG("read: %s%s%s, %s, card %d,%d %dx%d%s%s", wn_status_name(rd.status), rd.turn ? " " : "",
@@ -236,9 +249,12 @@ int main(int argc, char **argv) {
         if (t >= next_report) {
             next_report = t + 60000;
             if (alive) LOG("minute: %ld pictures (%ld with a turn, %ld failed), read %lld ms, find %lld ms, slowest %lld ms, "
-                "%ld records of the phone's, %ld written, %ld written over by the phone, processor %.1f %%",
+                "%ld records of the phone's, %ld written, %ld written over by the phone, processor %.1f %%; this minute: %ld pictures, read %lld ms, find %lld ms, slowest %lld ms, every %d ms",
                 frames, oks, fails, frames ? read_ms / frames : 0, frames ? find_ms / frames : 0, slowest, state.changes, writes, lost,
-                100.0 * (double)(clock() - cpu0) / CLOCKS_PER_SEC / ((double)(t - start) / 1000.0));
+                100.0 * (double)(clock() - cpu0) / CLOCKS_PER_SEC / ((double)(t - start) / 1000.0),
+                frames - frames0, frames > frames0 ? (read_ms - read0) / (frames - frames0) : 0,
+                frames > frames0 ? (find_ms - find0) / (frames - frames0) : 0, slowest0, pace);
+            frames0 = frames; read0 = read_ms; find0 = find_ms; slowest0 = 0;
         }
         usleep((unsigned)tick * 1000);
     }

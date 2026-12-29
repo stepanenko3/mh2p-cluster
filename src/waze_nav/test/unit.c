@@ -2,6 +2,7 @@
  *   unit                all checks
  *   unit record TURN ANGLE METRES ID   prints a record (for the JAR parser test)
  * The phone's writer is played as dio_cluster.so writes: file held open, ftruncate(0), lseek(0), one write. */
+#include "../wn_health.h"
 #include "../wn_filter.h"
 #include "../wn_shot.h"
 #include "../wn_state.h"
@@ -277,6 +278,37 @@ static void shot_tests(void) {
     free(px); fclose(log);
 }
 
+/* The record of the unit: the ends of logs, where they go, and that it stops with its marker. */
+static void health_tests(void) {
+    char d[256], a[300], b[300], text[400] = "";
+    struct stat st;
+    volatile int stop = 0;
+    FILE *f;
+    int i;
+    snprintf(d, sizeof(d), "%s.h", path); mkdir(d, 0755);
+    snprintf(a, sizeof(a), "%s/cluster.log", d); snprintf(b, sizeof(b), "%s/out", d);
+    OK(wn_health_tail(a, b, 100) != 0, "no log, no copy");
+    f = fopen(a, "w"); for (i = 0; i < 1000; i++) fprintf(f, "line %d\n", i); fclose(f);
+    OK(wn_health_tail(a, b, 100) == 0 && stat(b, &st) == 0 && st.st_size <= 100 && st.st_size > 80, "its end: %ld", (long)st.st_size);
+    f = fopen(b, "r"); OK(fgets(text, sizeof(text), f) && !strncmp(text, "line 9", 6), "from a whole line: %s", text); fclose(f);
+    OK(wn_health_tail(a, b, 1000000) == 0 && stat(b, &st) == 0 && st.st_size == 8890, "all of a short one: %ld", (long)st.st_size);
+    unlink(b);
+    OK(wn_health_run(d, d, NULL, a, a, 1, 2, &stop) == 0, "runs");
+    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.log", d); OK(stat(b, &st) == 0 && st.st_size == 8890, "the mod's log is kept"); 
+    OK(wn_health_run(d, d, NULL, a, a, 1, 1, &stop) == 0, "runs again");
+    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.old.log", d); OK(stat(b, &st) == 0, "and the one before"); unlink(b);
+    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.log", d); unlink(b);
+    OK(wn_health_run(d, d, "/nowhere/marker", "/nowhere/a", a, 1, 0, &stop) == 0, "ends with its marker");
+    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.idle.log", d); OK(stat(b, &st) == 0, "a start without a map apart"); unlink(b);
+    snprintf(b, sizeof(b), "%s/waze_nav-health.log", d);
+    f = fopen(b, "w"); for (i = 0; i < 260000; i++) fputc('x', f); fclose(f);
+    wn_health_run(d, d, "/nowhere/marker", a, a, 1, 0, &stop);
+    OK(stat(b, &st) == 0 && st.st_size < 2000, "a full log makes room: %ld", (long)st.st_size); unlink(b);
+    snprintf(b, sizeof(b), "%s/waze_nav-health.old.log", d); OK(stat(b, &st) == 0 && st.st_size == 260000, "and is kept"); unlink(b);
+    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.log", d); unlink(b);
+    unlink(a); rmdir(d);
+}
+
 int main(int argc, char **argv) {
     if (argc == 6 && !strcmp(argv[1], "record")) {
         wn_state s; wn_shown t; char b[4096];
@@ -287,7 +319,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     snprintf(path, sizeof(path), "%s/waze_nav_unit.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    filter_tests(); state_tests(); shot_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
+    filter_tests(); state_tests(); shot_tests(); health_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
     unlink(path);
     printf("%d checks, %d failed\n", all, bad);
     return bad != 0;

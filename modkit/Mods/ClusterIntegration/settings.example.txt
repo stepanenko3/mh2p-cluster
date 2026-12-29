@@ -81,6 +81,8 @@
 #   log = shows nothing, writes what it would show to Logs/waze_nav.log
 #   probe = like log, with measurements and pictures of the displays; the next
 #           run with the card brings them to Logs/ and takes the probe out again
+#   log and probe also record load, memory and running programs of the unit
+#   (Logs/waze_nav-health.log)
 #   log and probe keep pictures of the cockpit in Logs/waze_shots on the card
 #   (they show where you are: think before you post them)
 #waze_turns=1

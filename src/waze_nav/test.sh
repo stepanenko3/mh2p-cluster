@@ -10,8 +10,8 @@ PYTHON=${PYTHON:-python3}
 CC=${CC:-cc}
 F="-std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
-$CC $F $SAN test/unit.c wn_filter.c wn_state.c wn_shot.c wn_reader.c -o "$OUT/unit" -lpthread -lm
-$CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c source_file.c -o "$OUT/waze_nav" -lm
+$CC $F $SAN test/unit.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_reader.c -o "$OUT/unit" -lpthread -lm
+$CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c source_file.c -o "$OUT/waze_nav" -lm
 $CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
 "$OUT/unit"
 [ -n "$1" ] || { echo "no font named: the reader is not tested"; exit 0; }

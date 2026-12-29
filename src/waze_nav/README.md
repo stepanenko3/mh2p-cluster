@@ -37,6 +37,11 @@ reader saw them: with every new turn or card, and now and then. At most 160 of t
 gets full (`wn_shot.h`). `probe` adds the displays and windows of the unit, the time a read takes and a picture of each
 other display every two minutes. The pictures show where the car is.
 
+Both also run `waze_nav --mode=health`, a process of its own (`wn_health.c`). It only reads: `waze_nav-health.log` has the
+load of each core and the free memory every 10 s, the busiest programs and those that came and went every minute, the
+memory of the mod's own programs and the free space every 5 minutes. `waze_nav-of-NAME.log` is the end of the mod's own
+`/tmp/NAME.log`, which a restart of the MMI would lose. With `waze_turns=1` none of this runs.
+
 The next ModKit run moves the pictures to `Logs/waze_shots/` on the card (`collect.sh`). After a `probe` that saw a CarPlay
 map it brings the logs as well and takes the program off the unit; one more run would install it again.
 `tools/unshot.c` turns a `.wns` into a `.pgm`.
@@ -59,7 +64,7 @@ and hands the state file to the JAR's own parser, so the score is of what the bo
 
 ```sh
 cc -std=gnu99 -O2 test/sim/pack.c wn_shot.c wn_reader.c -o pack -lm
-cc -std=gnu99 -O2 -DWN_SIM main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c test/sim/sim.c test/sim/play.c -o sim -lm
+cc -std=gnu99 -O2 -DWN_SIM main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c test/sim/sim.c test/sim/play.c -o sim -lm
 python3 test/sim/make_drive.py DRIVES Inter.ttf pack       # draws the drives
 python3 test/sim/run.py DRIVES OUT sim                     # every drive with 17 faults, clock as fast as it goes
 python3 test/sim/run.py DRIVES OUT2 sim --real --same=OUT  # the same on the real clock
