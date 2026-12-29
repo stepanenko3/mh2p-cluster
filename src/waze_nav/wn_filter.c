@@ -16,6 +16,7 @@ void wn_filter_reset(wn_filter *f) {
 static int same_turn(wn_turn a, int aa, wn_turn b, int ba) {
     int d = aa - ba;
     if (a != b) return 0;
+    if (a == WN_EXIT_NUMBER) return d == 0;
     if (a != WN_ROUNDABOUT) return 1;
     if (d < 0) d = -d;
     return d <= 25 || d >= 335;

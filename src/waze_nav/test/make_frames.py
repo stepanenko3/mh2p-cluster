@@ -58,7 +58,7 @@ def draw_line(d, pts, w, fill):
         d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=fill)
 
 
-def draw_more(im, name, x, y, size, ink, dim, rnd, font):
+def draw_more(im, name, x, y, size, ink, dim, rnd, font, number=1):
     """Shapes seen in real captures that the plain set has not (drawn anew here)."""
     d = ImageDraw.Draw(im)
     if name == "flag":                  # a chequered ball with a pin on it
@@ -79,7 +79,7 @@ def draw_more(im, name, x, y, size, ink, dim, rnd, font):
         r, w = size * .36, int(size * .1)
         for k in range(3):
             d.arc((x - r, y - r, x + r, y + r), k * 120 + 10, k * 120 + 95, fill=ink, width=w)
-        d.text((x, y), str(rnd.randint(1, 9)), font=fonts(font, 500, int(size * .36)), fill=ink, anchor="mm")
+        d.text((x, y), str(number), font=fonts(font, 500, int(size * .36)), fill=ink, anchor="mm")
 
 
 def draw_turn(im, name, angle, x, y, size, ink, dim, rnd, open_head=False, swept=False):
@@ -168,7 +168,7 @@ def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None
         d.text((60 * s * SS, 145 * s * SS), "Main Street 12", font=fonts(font, 600, int(36 * s * SS)), fill=ink, anchor="ls")
     at = (100 * s * SS, 54 * s * SS, 66 * s * SS)
     if more in ("flag", "number"):
-        draw_more(big, more, *at, ink, dim, rnd, font)
+        draw_more(big, more, *at, ink, dim, rnd, font, angle)
     elif name:
         draw_turn(big, name, angle, *at, ink, dim, rnd, more == "open head", more == "swept")
     mask = Image.new("L", big.size, 0)
@@ -185,10 +185,11 @@ def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None
 
 
 def screen_card(im, rnd, font, kind, name, angle, num, unit):
-    """The card of a whole CarPlay screen: small corners and the street below the distance. "strip": with "and then" and
+    """The card of a whole CarPlay screen: small corners and the street below the distance. "above": the icon over the distance; "strip": with "and then" and
     the next turn in a grey strip under a square foot; "grey": a card that lets the wallpaper through."""
     s = rnd.uniform(.8, 1.2)
-    cw, ch, st = int(420 * s), int(190 * s), int(88 * s) if kind == "strip" else 0
+    above = kind == "above"
+    cw, ch, st = int(420 * s), int((280 if above else 190) * s), int(88 * s) if kind == "strip" else 0
     k = s * SS
     if kind == "grey":
         # the Dashboard: beside the map, on the wallpaper
@@ -203,9 +204,13 @@ def screen_card(im, rnd, font, kind, name, angle, num, unit):
         d.rectangle((0, ch * SS, cw * SS, ch * SS + int(2 * k)), fill=110)
         d.text((30 * k, (ch + st * .65) * SS), "and then", font=fonts(font, 500, int(34 * k)), fill=255, anchor="ls")
         draw_turn(big, "left" if name == "right" else "right", 0, 370 * k, (ch + st * .5) * SS, 34 * k, 255, 120, rnd)
-    draw_turn(big, name, angle, 80 * k, 70 * k, 74 * k, 255, 135 if kind == "grey" else 95, rnd)
-    d.text((165 * k, 88 * k), num + " " + unit, font=fonts(font, 600, int(50 * k)), fill=255, anchor="ls")
-    d.text((30 * k, 158 * k), rnd.choice(("Main Street 12", "Exit 53: Airport", "E40 Lviv")), font=fonts(font, 500, int(36 * k)), fill=255, anchor="ls")
+    if name in ("flag", "number"):
+        draw_more(big, name, 80 * k, 70 * k, 78 * k, 255, 135, rnd, font, angle)
+    else:
+        draw_turn(big, name, angle, 80 * k, 70 * k, 74 * k, 255, 135 if kind == "grey" else 95, rnd)
+    down = 100 if above else 0          # a narrow card: the icon stands above the distance
+    d.text(((30 if above else 165) * k, (88 + down) * k), num + " " + unit, font=fonts(font, 600, int(50 * k)), fill=255, anchor="ls")
+    d.text((30 * k, (158 + down) * k), rnd.choice(("Main Street 12", "Exit 53: Airport", "E40 Lviv")), font=fonts(font, 500, int(36 * k)), fill=255, anchor="ls")
     mask = Image.new("L", big.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, big.width - 1, big.height - 1), int((rnd.uniform(16, 24) if kind == "grey" else rnd.uniform(9, 14)) * k), fill=255)
     size = (cw, ch + st)
@@ -239,13 +244,23 @@ def negative(rnd, font, i):
     day = rnd.random() < .5
     im = draw_map(rnd, day)
     kind = ("map", "black", "arrival", "call", "text only", "arrow only", "green card", "square", "noise", "speed",
-            "media", "minutes")[i % 12]
+            "media", "minutes", "trip", "text above")[i % 14]
     if kind == "black":
         im = Image.new("L", (W, H), 0)
     elif kind == "arrival":
         card(im, rnd, font, day, None, 0, "7:08", "arrival")
     elif kind == "minutes":
         card(im, rnd, font, day, rnd.choice(NAMES), 90, "39", "min", extra="11 km")
+    elif kind in ("trip", "text above"):    # the trip's bar with its X in a disc, or a line of writing over a distance
+        s, x, y = rnd.uniform(.8, 1.2), rnd.randint(10, 400), rnd.randint(8, 250)
+        d, g = ImageDraw.Draw(im), rnd.choice((0, 30, 40))
+        d.rounded_rectangle((x, y, x + 400 * s, y + 120 * s), int(24 * s), fill=g)
+        left = x + (120 if kind == "trip" else 24) * s
+        if kind == "trip":
+            d.ellipse((x + 16 * s, y + 20 * s, x + 96 * s, y + 100 * s), fill=g + 35)
+            d.text((x + 56 * s, y + 60 * s), rnd.choice(("X", "x", "2")), font=fonts(font, 500, int(44 * s)), fill=255, anchor="mm")
+        d.text((left, y + 50 * s), rnd.choice(("8 min", "7:08", "O", "12")), font=fonts(font, 600, int(rnd.choice((38, 56)) * s)), fill=255, anchor="ls")
+        d.text((left, y + 102 * s), rnd.choice(("2.3 km", "10:25 \u2022 2.3 km", "300 m")), font=fonts(font, 600, int(38 * s)), fill=255, anchor="ls")
     elif kind == "call":
         card(im, rnd, font, False, None, 0, "Anna", "mobile")
     elif kind == "text only":
@@ -286,15 +301,17 @@ def main():
         elif a.more:
             name, angle, more, tall, t = (
                 ("", 0, "flag", False, "arrive"), ("hook", 0, None, False, "uturn_left"),
-                ("open ring", 90, None, False, "roundabout"), ("", 0, "number", False, "none"),
+                ("open ring", 90, None, False, "roundabout"), ("", 1 + i // 18 % 9, "number", False, "exit_number"),
                 ("left", 0, "open head", False, "left"), ("right", 0, "open head", False, "right"),
                 ("right", 0, None, True, "right"), ("roundabout", -90, None, True, "roundabout"),
                 ("left", 0, "swept", False, "left"), ("right", 0, "swept", False, "right"),
                 ("right", 0, "strip", True, "right"), ("slight_left", 0, "strip", True, "slight_left"),
-                ("left", 0, "grey", True, "left"), ("roundabout", 90, "grey", True, "roundabout"))[i % 14]
+                ("left", 0, "grey", True, "left"), ("roundabout", 90, "grey", True, "roundabout"),
+                ("flag", 0, "above", True, "arrive"), ("number", 1 + i // 18 % 9, "above", True, "exit_number"),
+                ("right", 0, "above", True, "right"), ("uturn_left", 0, "above", True, "uturn_left"))[i % 18]
             num, unit, m = distance(rnd)
             im = draw_map(rnd, rnd.random() < .5)
-            if more in ("strip", "grey"):
+            if more in ("strip", "grey", "above"):
                 screen_card(im, rnd, a.font, more, name, angle, num, unit)
             else:
                 card(im, rnd, a.font, False, name, angle, num, unit, more=more, tall=tall)

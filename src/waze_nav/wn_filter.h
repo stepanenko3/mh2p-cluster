@@ -12,7 +12,7 @@
 typedef struct {
     int active;
     wn_turn turn;
-    int angle;                  /* roundabouts: 0 straight on, 90 right, -90 left */
+    int angle;                  /* roundabouts: 0 straight on, 90 right, -90 left; WN_EXIT_NUMBER: the number */
     long meters;
     int id;                     /* one more with every new manoeuvre */
 } wn_shown;

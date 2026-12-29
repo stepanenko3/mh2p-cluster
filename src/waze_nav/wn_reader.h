@@ -22,6 +22,7 @@ typedef enum {
     WN_SLIGHT_RIGHT, WN_RIGHT, WN_SHARP_RIGHT,
     WN_UTURN_LEFT, WN_UTURN_RIGHT,
     WN_ROUNDABOUT, WN_ARRIVE,
+    WN_EXIT_NUMBER,     /* a roundabout of which only the exit's number is known */
     WN_TURNS
 } wn_turn;
 
@@ -31,7 +32,8 @@ typedef enum { WN_NO_CARD = 0, WN_NO_TEXT, WN_NO_ICON, WN_ODD_ICON, WN_OK } wn_s
 typedef struct {
     wn_status status;
     wn_turn turn;
-    int angle;          /* the exit's direction, degrees: 0 straight on, 90 right, -90 left, +-180 back */
+    int angle;          /* the exit's direction, degrees: 0 straight on, 90 right, -90 left, +-180 back;
+                         * WN_EXIT_NUMBER: the number */
     long meters;
     char text[16];      /* "1.2 km" */
     wn_rect card, icon; /* in the picture given */

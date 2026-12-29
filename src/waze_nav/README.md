@@ -24,9 +24,10 @@ Rules it keeps:
 - Nothing is better than something wrong: an icon or a number it is not sure of shows nothing.
 - An app with guidance of its own (Google Maps, Apple Maps) comes first; ours is taken back at once.
 
-Limits: only while the map with the card is in the cockpit. No street, lanes, exit number or arrival time. Waze draws
-some roundabouts as a ring of arcs with the exit's number and no direction: those show nothing, the log names the exit. The
-arrival card, whose flag stands above the distance, and the lanes card show nothing either.
+Limits: only while the map with the card is in the cockpit. No street, lanes or arrival time. Waze draws some
+roundabouts as a ring of arcs with the exit's number and no direction: those give the distance and "Exit N" in the
+street's line, without an arrow (not seen in a car yet). The lanes card without a turn shows nothing. The card may be
+anywhere in the picture and move at any time: its place is remembered only to look there first.
 Waze can change its card at any time; then nothing is shown until the reader knows the new one.
 
 ## Modes

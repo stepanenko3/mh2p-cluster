@@ -57,6 +57,8 @@ static void filter_tests(void) {
     for (i = 0; i < 40; i++) see((wn_turn)(1 + (i * 5) % 11), 0, 100 + (i * 37) % 900, 400);
     OK(!f.now.active, "nonsense shows nothing");
     wn_filter_reset(&f);
+    wn_filter_reset(&f); see(WN_EXIT_NUMBER, 2, 300, 400); see(WN_EXIT_NUMBER, 3, 300, 400); OK(!f.now.active, "two numbers");
+    see(WN_EXIT_NUMBER, 3, 290, 400); OK(SHOWS(WN_EXIT_NUMBER, 290) && f.now.angle == 3, "the number twice"); wn_filter_reset(&f);
     see(WN_ARRIVE, 0, 60, 400); see(WN_ARRIVE, 0, 50, 400); OK(SHOWS(WN_ARRIVE, 50), "counting down agrees too");
     /* km steps */
     wn_filter_reset(&f); see(WN_LEFT, 0, 12000, 400); see(WN_LEFT, 0, 12000, 400); id = f.now.id;
@@ -110,6 +112,9 @@ static void state_tests(void) {
     t.turn = WN_ROUNDABOUT; t.angle = -135; t.meters = 19900; t.id = 32000;
     i = wn_state_record(&s, &t, c, sizeof(c));
     OK(i > 0 && (int)(strstr(c, "lane_active") - c) <= n, "front %d, phone's shortest %d", (int)(strstr(c, "lane_active") - c), n);
+    t.turn = WN_EXIT_NUMBER; t.angle = 9;
+    i = wn_state_record(&s, &t, c, sizeof(c));
+    OK(i > 0 && strstr(c, "slot_0_road:s:Exit 9\n") && (int)(strstr(c, "lane_active") - c) <= n, "exit's front %d, phone's shortest %d", (int)(strstr(c, "lane_active") - c), n);
     /* others keep us out */
     n = phone_text(b, sizeof(b), "Google Maps", "x", 1, 500); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google guides");
     n = phone_text(b, sizeof(b), "Google Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google loads");

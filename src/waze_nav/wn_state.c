@@ -91,6 +91,7 @@ wn_st wn_state_poll(wn_state *s) {
 }
 
 int wn_state_record(const wn_state *s, const wn_shown *t, char *buf, int n) {
+    char road[24] = "";
     int type = 3, side = 0, jt = 0, a = 0, k;
     switch (t->turn) {          /* CarPlayManeuverMapper's MT_ numbers */
     case WN_KEEP_LEFT:    type = 13; a = -45; break;
@@ -105,13 +106,15 @@ int wn_state_record(const wn_state *s, const wn_shown *t, char *buf, int n) {
     case WN_UTURN_RIGHT:  type = 4;  a = 180; side = 1; break;
     case WN_ROUNDABOUT:   type = 28; a = t->angle; jt = 1; break;
     case WN_ARRIVE:       type = 12; break;
+    /* no direction known: the JAR draws no arrow for any other type at a roundabout, the street's line says the exit */
+    case WN_EXIT_NUMBER:  jt = 1; snprintf(road, sizeof(road), "slot_0_road:s:Exit %d\n", t->angle); break;
     default: break;
     }
     k = snprintf(buf, (size_t)n, MARK "session_active:b:true\nsource_supports_rg:n:1\nroute_state:n:1\n"
                  "dist_to_maneuver:n:%ld\nslot_count:n:1\ncurrent_slot:n:0\nslot_0_type:n:%d\nslot_0_iap_idx:n:%d\n"
-                 "slot_0_driving_side:n:%d\nslot_0_junction_type:n:%d\nslot_0_exit_angle:n:%d\n"
+                 "slot_0_driving_side:n:%d\nslot_0_junction_type:n:%d\nslot_0_exit_angle:n:%d\n%s"
                  "lane_active:b:false\ndistance_remaining:n:%d\ntime_remaining:n:%d\n",
-                 t->meters < 1 ? 1 : t->meters, type, t->id, side, jt, a,
+                 t->meters < 1 ? 1 : t->meters, type, t->id, side, jt, a, road,
                  number(s->last, "distance_remaining", 0), number(s->last, "time_remaining", 0));
     return k > 0 && k < n ? k : -1;
 }

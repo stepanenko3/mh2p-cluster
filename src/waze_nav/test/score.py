@@ -13,7 +13,7 @@ for t, l in zip(truth, out.splitlines()):
         silent += 1; bad[t[1] + ": " + status + " " + why] += 1; good = False
     else:
         # a fork and a slight turn look the same on the car's display too
-        good = turn.replace('keep', 'slight') == t[1].replace('keep', 'slight') and m == t[3] and (turn != "roundabout" or abs(int(angle) - int(t[2])) <= 11)
+        good = turn.replace('keep', 'slight') == t[1].replace('keep', 'slight') and m == t[3] and (turn not in ("roundabout", "exit_number") or abs(int(angle) - int(t[2])) <= (11 if turn == "roundabout" else 0))
         if good: right += 1; continue
         wrong += 1; bad["WRONG %s %s %s -> %s %s %s" % (t[1], t[2], t[3], turn, angle, m)] += 1
     if "--show" in sys.argv: print(os.path.basename(name), t, l.split("|")[1:])

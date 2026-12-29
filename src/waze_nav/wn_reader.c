@@ -45,7 +45,8 @@ struct wn_reader {
 
 const char *wn_turn_name(wn_turn t) {
     static const char *n[WN_TURNS] = { "none", "straight", "keep_left", "keep_right", "slight_left", "left",
-        "sharp_left", "slight_right", "right", "sharp_right", "uturn_left", "uturn_right", "roundabout", "arrive" };
+        "sharp_left", "slight_right", "right", "sharp_right", "uturn_left", "uturn_right", "roundabout", "arrive",
+        "exit_number" };
     return t >= 0 && t < WN_TURNS ? n[t] : "?";
 }
 
@@ -596,28 +597,52 @@ static int barbs(wn_reader *r, int w, int fh, int far, int stroke, spot *head, s
     return 0;
 }
 
-/* Waze's other roundabout: a ring of arcs with the exit's number in it. The number says nothing about the direction,
- * so it is no turn; the log names it. b: the shapes left of the line. Returns the number or 0. */
-static int ring_number(const sheet *s, const blob *b, int k, const blob *line, int H) {
+/* Is the shape b beside the line, in about its height, or right above it (a narrow card)? */
+static int beside(const blob *b, const blob *line, int H, int above) {
+    if (above) return b->y1 < line->y0 && line->y0 - b->y0 < H * 4 && b->x0 >= line->x0 - 2 * H && b->x1 <= line->x1 + H;
+    return b->x1 < line->x0 && abs((b->y0 + b->y1) / 2 - (line->y0 + line->y1) / 2) <= H * 3 / 2;
+}
+
+/* Waze's other roundabout: a ring of arcs with the exit's number in it. The number says nothing about the direction.
+ * b: the k shapes to look at. Returns the number, -1 for a ring whose number cannot be read, or 0. */
+static int ring_number(const sheet *s, const blob *b, int k, const blob *line, int H, int above) {
     int i, j, x, y;
     for (i = 0; i < k; i++) {
-        int h = b[i].y1 - b[i].y0 + 1, w = b[i].x1 - b[i].x0 + 1, cx = (b[i].x0 + b[i].x1) / 2, cy = (b[i].y0 + b[i].y1) / 2, hit = 0;
+        int h = b[i].y1 - b[i].y0 + 1, w = b[i].x1 - b[i].x0 + 1, cx = (b[i].x0 + b[i].x1) / 2, cy = (b[i].y0 + b[i].y1) / 2;
+        int hit = 0, near = 1 << 20, away = 0, clear = 1;
         const char *t;
-        if (b[i].x1 >= line->x0 || h * 100 < H * 45 || h > H || w > h || abs(cy - (line->y0 + line->y1) / 2) > H * 3 / 2) continue;
+        if (!beside(&b[i], line, H, above) || h * 100 < H * 45 || h > H || w > h) continue;
         for (j = 0; j < 16; j++) {
             double sx = sin(j * PI / 8), sy = cos(j * PI / 8);
             int n, on = 0;
-            for (n = H * 6 / 10; n <= H * 13 / 10 && !on; n++) {
+            for (n = h * 7 / 10; n <= h * 2 && !on; n++) {
                 x = (int)(cx + sx * n + .5); y = (int)(cy + sy * n + .5);
-                on = x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && x < line->x0 && contrast(s, x, y) * 5 > s->peak;
+                on = x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && !(x >= line->x0 && y >= line->y0)
+                     && contrast(s, x, y) * 5 > s->peak ? n : 0;
             }
-            hit += on;
+            if (!on) continue;
+            hit++;
+            if (on < near) near = on;
+            if (on > away) away = on;
+            /* card again beyond the ring: a disc or a letter's neighbours are no ring */
+            x = (int)(cx + sx * (on + h * 3 / 4) + .5); y = (int)(cy + sy * (on + h * 3 / 4) + .5);
+            if (x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && contrast(s, x, y) * 8 > s->peak) clear = 0;
         }
-        if (hit < 9) continue;
+        if (hit < 9 || !clear || (away - near) * 100 > h * 35) continue;
         t = glyph(s, &b[i], 100, 0, 1);
         return t && t[0] > '0' ? t[0] - '0' : -1;
     }
     return 0;
+}
+
+/* A U-turn is one bow at its top; the X of a button has two ends there, and reads as a hook otherwise. */
+static int one_top(const wn_reader *r, int w, int fh, int stroke) {
+    int x, y = 0, i, runs = 0, on = 0;
+    for (i = 0; i < w * fh && !r->im[i]; i++) ;
+    y = i / w + stroke / 2;
+    if (y >= fh) return 0;
+    for (x = 0; x < w; x++) { int v = r->im[y * w + x]; if (v && !on) runs++; on = v; }
+    return runs == 1;
 }
 
 /* Waze's U-turn as a hook: its way in ends higher up than the head, which points straight down. Looked at from the
@@ -641,6 +666,7 @@ static int hook(wn_reader *r, int w, int fh, wn_reading *out) {
     head = band(r, w, fh, wide_at - 2, wide_at + 3);
     ang = heading(tip.x - head.x, tip.y - head.y);
     if (fabs(ang) < 160 || tip.y < foot.y || fabs(tip.x - foot.x) < 2 * stroke) return 0;
+    if (!one_top(r, w, fh, stroke)) return 0;
     out->turn = tip.x < foot.x ? WN_UTURN_LEFT : WN_UTURN_RIGHT;
     out->angle = 180;
     return 1;
@@ -784,6 +810,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     else if (a < 158) out->turn = ang > 0 ? WN_SHARP_RIGHT : WN_SHARP_LEFT;
     else {
         if (off > -0.12 && off < 0.12) return odd(out, "turned back on itself");
+        if (!one_top(r, w, fh, stroke)) return odd(out, "a U-turn with two tops");
         out->turn = off > 0 ? WN_UTURN_RIGHT : WN_UTURN_LEFT;
     }
     return WN_OK;
@@ -797,6 +824,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
     int hist[256], x, y, i, n, level, seen, total = 0, main_i = -1;
     blob *all, b[MAX_BLOBS], line, ic;
     wn_status st = WN_NO_TEXT;
+    int above;
 
     memset(&line, 0, sizeof(line));
     s.im = im; s.card = *c;
@@ -847,34 +875,38 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
             }
             if (mid) continue;
             if (!read_line(&s, b, m, k, out, &line)) continue;
-            /* the icon: the largest shape left of it, about in the line's height */
+            /* the icon: the largest shape left of it, about in the line's height; without one, above it */
             st = WN_NO_ICON;
             main_i = -1;
-            for (j = 0; j < k; j++) {
-                int cy = (b[j].y0 + b[j].y1) / 2, ly = (line.y0 + line.y1) / 2;
-                if (b[j].x1 >= line.x0 || abs(cy - ly) > H * 3 / 2) continue;
-                if (main_i < 0 || b[j].area > b[main_i].area) main_i = j;
+            for (above = 0; above < 2 && main_i < 0; above++) {
+                j = ring_number(&s, b, above ? m : k, &line, H, above);
+                if (j) break;
+                for (j = 0; j < (above ? m : k); j++)
+                    if (beside(&b[j], &line, H, above) && (main_i < 0 || b[j].area > b[main_i].area)) main_i = j;
+                j = 0;
             }
-            j = ring_number(&s, b, k, &line, H);
             if (j) {
-                if (j > 0) snprintf(out->why, sizeof(out->why), "roundabout, exit %d, no direction", j);
-                else snprintf(out->why, sizeof(out->why), "roundabout with a number, no direction");
                 st = WN_ODD_ICON;
+                if (j > 0) { out->turn = WN_EXIT_NUMBER; out->angle = j; st = WN_OK; }
+                else snprintf(out->why, sizeof(out->why), "roundabout, its number not readable");
                 break;
             }
+            above--;
             if (main_i < 0) continue;
             ic = b[main_i];
             if (ic.y1 - ic.y0 + 1 < H * 7 / 10 || ic.y1 - ic.y0 + 1 > H * 7 / 2 || ic.x1 - ic.x0 + 1 > H * 7 / 2
                 || line.x0 - ic.x1 > H * 4) continue;
-            for (j = 0, seen = 0; j < k; j++)
-                if (j != main_i && b[j].x1 < line.x0 && abs((b[j].y0 + b[j].y1 - line.y0 - line.y1) / 2) < H * 3 / 2) seen += b[j].area;
+            /* above the line an icon is larger than writing, and alone */
+            if (above && ic.y1 - ic.y0 + 1 < H * 5 / 4) continue;
+            for (j = 0, seen = 0; j < (above ? m : k); j++) if (j != main_i && beside(&b[j], &line, H, above)) seen += b[j].area;
             /* the shape alone, one pixel of room around it, and with the dim roads */
             {
                 int bw, bh, faint, low, id = 0, x0 = ic.x0 - H, y0 = ic.y0 - H * 3 / 2, x1 = ic.x1 + H, y1 = ic.y1 + H / 2;
                 wn_status t;
                 if (x0 < 0) x0 = 0;
                 if (y0 < 0) y0 = 0;
-                if (x1 >= line.x0) x1 = line.x0 - 1;
+                if (above) { if (y1 >= line.y0) y1 = line.y0 - 1; if (x1 >= c->w) x1 = c->w - 1; }
+                else if (x1 >= line.x0) x1 = line.x0 - 1;
                 if (y1 >= c->h) y1 = c->h - 1;
                 for (x = ic.x0; x <= ic.x1 && !id; x++) id = r->label[ic.y1 * c->w + x];
                 /* its label: the lowest row may hold another shape's pixel, so compare boxes */
