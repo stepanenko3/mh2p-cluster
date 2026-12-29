@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug", "flap", "noname", "blink"]
+          "restart", "replug", "flap", "noname", "blink", "stuck"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -75,7 +75,7 @@ def build(src, name, fault, dst):
         every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
         t = rnd.randint(5000, 12000)
         while t < end - 6000:
-            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink")]), t)); t += rnd.randint(14000, 22000)
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck")]), t)); t += rnd.randint(14000, 22000)
     for fault, mid in plan:
         if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
         if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
@@ -92,6 +92,8 @@ def build(src, name, fault, dst):
             rows = [r for r in rows if not rows[i][0] < r[0] < rows[i][0] + 4000]
         if fault == "late": rows = [rows[0]] + [(r[0] + 700,) + r[1:] for r in rows[1:]]; end = end0 + 700
         if fault == "blind": ev += [(mid, "blind 1"), (mid + 4000, "blind 0")]; off.append((mid, mid + 4000))
+        stuck = mid if fault == "stuck" else 0          # fails until the display is opened anew: at once, but not twice in 30 s
+        if stuck: off.append((mid, max(mid + 6000, 32500)))
         if fault in ("google", "google_card"):
             if fault == "google": rows = cover(rows, "google", mid, mid + 10000)
             guides.append((mid, mid + 10000))
@@ -99,6 +101,7 @@ def build(src, name, fault, dst):
         if fault == "replug": ev += [(mid, "map 0"), (mid + 7000, "map 1")]; off.append((mid, mid + 7000))
     gone = [(m, m + 7000) for f, m in plan if f == "replug"]
     shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst + "/states")
+    if stuck: open(dst + "/stuck", "w").write(str(stuck))
     k = 0
     for t in range(first, end, every):              # the phone writes its route now and then: every time over our turn
         if any(a <= t < b for a, b in guides) or any(a <= t < b for a, b in gone): continue
@@ -149,6 +152,9 @@ def score(rows, guides, off, end, shown, slow=400):
     now = lambda t: rows[max(0, bisect.bisect_right(times, t) - 1)]
     r = dict(looks=0, right=0, held=0, wrong=0, empty=0, silent=0, slant=0, dist=0, dist_right=0, no_dist=0, dist_err=[], late=[], missed=[], man=0, guide=0, guide_bad=0)
     marks, first, seen = [], {}, {}
+    begins = {}                                 # the first picture of each manoeuvre
+    for x in rows:
+        if x[2] != "none": begins.setdefault(x[5], x)
     for t in range(0, end, LOOK):
         i = bisect.bisect_right(st, t) - 1
         v = shown[i][1] if i >= 0 else None
@@ -181,6 +187,8 @@ def score(rows, guides, off, end, shown, slow=400):
             r["dist_right"] += d_ok; r["dist_err"].append(abs(m - cur[4]))
             marks.append((t, "right" if d_ok else "distance"))
         elif any(x[2] != "none" and fits(v, x[2], x[3]) for x in past): r["held"] += 1; marks.append((t, "held"))
+        # a new card's first picture may still show the card before it (make_drive.py), also when a call hid that one until then
+        elif any(x is begins.get(x[5]) and x[5] - 1 in begins and fits(v, *begins[x[5] - 1][2:4]) for x in past): r["held"] += 1; marks.append((t, "held"))
         elif v[0] == 28 and any(x[2] == "roundabout" and abs(v[1] - x[3]) <= 25 for x in past): r["slant"] += 1; marks.append((t, "held"))    # the right roundabout, its exit one step (22.5 degrees) aside
         else: r["wrong"] += 1; marks.append((t, "wrong"))
     for n, (a, b, c) in seen.items():
@@ -246,9 +254,10 @@ def main():
         w = j[3] + "/work"; os.makedirs(w, exist_ok=True)
         cmd = [sim, j[3], w, "--mode=show", "--log=" + w + "/log", "--every=" + o.get("every", "400")]
         if "real" in o: cmd.append("--real")
+        if os.path.exists(j[3] + "/stuck"): cmd.append("--stuck=" + open(j[3] + "/stuck").read())
         cost = random.Random(j[2]).choice((5, 40, 90, 200, 400)) if j[1].startswith("mix") else 500 if j[1] == "slow_read" else 40
         cmd.append("--cost=%d" % cost)
-        if "real" in o: cmd.remove(cmd[-1]); cmd += ["--cost=500"] if j[1] == "slow_read" else []
+        if "real" in o: cmd.pop(); cmd += ["--cost=500"] if j[1] == "slow_read" else []
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode: raise SystemExit("%s: exit %d\n%s" % (j[2], p.returncode, p.stderr[-2000:]))
         open(os.path.join(out, "raw", j[2] + ".out"), "w").write(p.stdout)

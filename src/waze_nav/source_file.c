@@ -30,6 +30,7 @@ int wn_source_grab(wn_source *s, wn_image *out) {
 }
 
 void wn_source_close(wn_source *s) { if (s) { free(s->px); free(s); } }
+long wn_source_grey_ms(const wn_source *s) { (void)s; return 0; }
 void wn_source_report(wn_source *s, FILE *log) { fprintf(log, "source: files in %s\n", s->dir); }
 
 /* on a computer: one other display, with the first picture on it */

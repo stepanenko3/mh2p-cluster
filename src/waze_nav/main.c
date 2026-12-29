@@ -55,7 +55,12 @@ static long long now_ms(void) {
 #endif
 
 static FILE *g_log;
-static long g_left = 450000;            /* bytes the log may still grow; waze_nav.sh keeps one older log */
+/* Bytes the log may still grow; waze_nav.sh keeps one older log. What comes with every picture (CHAT) leaves the last
+ * part to the minutes, the map's comings and goings and the errors: else a long drive's log would just stop. */
+#define LOG_MAX  450000
+#define LOG_KEPT 90000
+static long g_left = LOG_MAX;
+#define CHAT(...) do { if (g_left > LOG_KEPT) { LOG(__VA_ARGS__); if (g_left <= LOG_KEPT) LOG("no more of the single readings"); } } while (0)
 #define LOG(...) do { if (g_left > 0) { time_t t_ = time(NULL); struct tm *m_ = localtime(&t_); \
     g_left -= fprintf(g_log, "%02d:%02d:%02d ", m_->tm_hour, m_->tm_min, m_->tm_sec); \
     g_left -= fprintf(g_log, __VA_ARGS__); fputc('\n', g_log); fflush(g_log); } } while (0)
@@ -73,7 +78,7 @@ int main(int argc, char **argv) {
     const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
     const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *dir = NULL, *from = "/tmp", *mark = NULL, *v;
     wn_rect area = { 0, 0, 0, 0 };
-    int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, tick = 10, i, show, probe;
+    int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, i, show, probe;
     wn_source *source = NULL;
     wn_reader *reader = NULL;
     wn_filter filter;
@@ -82,7 +87,8 @@ int main(int argc, char **argv) {
     wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
     wn_reading rd, last_rd;
     long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, busy_at = 0, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
-    long frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
+    int failed = 0, opened = 0;         /* failed: in a row */
+    long grey_ms = 0, grey_was = 0, frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
     long long read0 = 0, find0 = 0, slowest0 = 0;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
@@ -149,11 +155,11 @@ int main(int argc, char **argv) {
         if (st == WN_ST_NONE && prev_st != WN_ST_NONE && access(state_path, F_OK) == 0) { usleep(1000); st = wn_state_poll(&state); }
         if (st != prev_st && !(prev_st == WN_ST_FREE && st == WN_ST_OURS) && !(prev_st == WN_ST_OURS && st == WN_ST_FREE)) {
             static const char *names[] = { "none", "busy", "free", "ours", "mixed" };
-            LOG("state file: %s (session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes)",
+            CHAT("state file: %s (session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes)",
                 names[st], state.session, state.app, state.supports_rg, state.route_state, state.size);
         }
         if (probe && state.changes != last_changes) {
-            LOG("state file changed: session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes",
+            CHAT("state file changed: session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes",
                 state.session, state.app, state.supports_rg, state.route_state, state.size);
             last_changes = state.changes;
         }
@@ -166,7 +172,7 @@ int main(int argc, char **argv) {
         else if (st != WN_ST_NONE || !alive) free_since = -1;
         if (!alive || free_since < 0) {
             if (filter.now.active) { wn_filter_reset(&filter); changed = 1; }
-            if (st == WN_ST_OURS || st == WN_ST_MIXED) { wn_state_clear(&state); LOG("our turn taken back"); }
+            if (st == WN_ST_OURS || st == WN_ST_MIXED) { wn_state_clear(&state); CHAT("our turn taken back"); }
             mine = 0;
         }
 
@@ -178,12 +184,16 @@ int main(int argc, char **argv) {
             wn_image im;
             next_frame = t + pace;
             if (!source && t >= tries) {
-                tries = t + 30000;
+                tries = t + (opened++ < 5 ? 30000 : 300000);
                 source = wn_source_open(src, &area, g_log);
-                if (!source) LOG("no picture source, again in 30 s");
+                if (!source) LOG("no picture source");
+                else if (opened > 1) LOG("the display opened again");
             }
             if (source && wn_source_grab(source, &im) == 0) {
                 long long a = now_ms(), b;
+                failed = 0;
+                grey_ms += wn_source_grey_ms(source) - grey_was;
+                grey_was = wn_source_grey_ms(source);
                 if (!reader) reader = wn_reader_new(im.w, im.h);
                 if (!reader) { LOG("no memory"); break; }
                 wn_reader_ways(reader, filter.now.active ? 4 : 3);      /* all of them within the looks it takes to call a card gone */
@@ -197,21 +207,22 @@ int main(int argc, char **argv) {
                 pace = probe ? (cost * 4 > every ? cost * 4 : every) : cost * 10 > every ? every : cost * 10 < 200 ? (every < 200 ? every : 200) : cost * 10;
                 if (rd.status == WN_OK) oks++;
                 if (rd.status != last_rd.status || rd.turn != last_rd.turn || rd.meters != last_rd.meters)
-                    LOG("read: %s%s%s, %s, card %d,%d %dx%d%s%s", wn_status_name(rd.status), rd.turn ? " " : "",
+                    CHAT("read: %s%s%s, %s, card %d,%d %dx%d%s%s", wn_status_name(rd.status), rd.turn ? " " : "",
                         rd.turn ? wn_turn_name(rd.turn) : "", rd.text, rd.card.x, rd.card.y, rd.card.w, rd.card.h,
                         rd.why[0] ? ", " : "", rd.why);
                 if (rd.status == WN_ODD_ICON && last_rd.status != WN_ODD_ICON && odd_logged < 40) {
                     char art[2048];
                     wn_icon_text(&im, &rd, art, sizeof(art));
                     odd_logged++;
-                    LOG("icon not known:\n%s", art);
+                    CHAT("icon not known:\n%s", art);
                 }
                 if (shots_dir && !show) wn_shots_look(&shots, &im, &rd, t, g_log);
                 last_rd = rd;
                 if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
-                /* a turn seen for the first time, or its card gone: the look that confirms it comes sooner */
+                /* A turn seen for the first time, or its card gone: the look that confirms it comes sooner. But not so soon
+                 * that it finds the same picture: one caught while the card changes, half old and half new, would confirm itself. */
                 if (filter.gone) next_frame = t + (pace < 200 ? pace / 2 : 100);
-                else if (filter.cand.count) next_frame = t + pace / 2;
+                else if (filter.cand.count) next_frame = t + (pace / 2 < 220 ? 220 : pace / 2);
                 /* after the first pictures: whatever happens in here, those are logged */
                 if (probe && frames >= 20 && !reported++) { alarm(20); wn_source_report(source, g_log); }
                 /* what the other displays show: right after that, then every two minutes */
@@ -225,15 +236,19 @@ int main(int argc, char **argv) {
                         if (rc == 0) { wn_shots_other(&shots, &other, id, g_log); free((void *)other.px); }
                     }
                 }
-            } else if (source) {
-                if (!fails++) LOG("the display could not be read");
+            } else {
+                if (source && !fails++) LOG("the display could not be read");
+                if (source && ++failed >= 10 && t >= tries) {     /* the display may have gone and come back: take it anew */
+                    wn_source_close(source);
+                    source = NULL; failed = 0; grey_was = 0;
+                }
                 if (wn_filter_push(&filter, NULL, t)) changed = 1;
             }
         }
         if (changed && (may || !filter.now.active)) {
-            if (filter.now.active) LOG("%s #%d: %s %d, %ld m", show ? "show" : "would show", filter.now.id,
+            if (filter.now.active) CHAT("%s #%d: %s %d, %ld m", show ? "show" : "would show", filter.now.id,
                                        wn_turn_name(filter.now.turn), filter.now.angle, filter.now.meters);
-            else LOG("%s nothing", show ? "show" : "would show");
+            else CHAT("%s nothing", show ? "show" : "would show");
         }
 
         if (show && may) {
@@ -248,15 +263,15 @@ int main(int argc, char **argv) {
         }
         if (t >= next_report) {
             next_report = t + 60000;
-            if (alive) LOG("minute: %ld pictures (%ld with a turn, %ld failed), read %lld ms, find %lld ms, slowest %lld ms, "
+            if (alive) LOG("minute: %ld pictures (%ld with a turn, %ld failed), read %lld ms (%ld of it grey), find %lld ms, slowest %lld ms, "
                 "%ld records of the phone's, %ld written, %ld written over by the phone, processor %.1f %%; this minute: %ld pictures, read %lld ms, find %lld ms, slowest %lld ms, every %d ms",
-                frames, oks, fails, frames ? read_ms / frames : 0, frames ? find_ms / frames : 0, slowest, state.changes, writes, lost,
+                frames, oks, fails, frames ? read_ms / frames : 0, frames ? grey_ms / frames : 0, frames ? find_ms / frames : 0, slowest, state.changes, writes, lost,
                 100.0 * (double)(clock() - cpu0) / CLOCKS_PER_SEC / ((double)(t - start) / 1000.0),
                 frames - frames0, frames > frames0 ? (read_ms - read0) / (frames - frames0) : 0,
                 frames > frames0 ? (find_ms - find0) / (frames - frames0) : 0, slowest0, pace);
             frames0 = frames; read0 = read_ms; find0 = find_ms; slowest0 = 0;
         }
-        usleep((unsigned)tick * 1000);
+        usleep((alive ? 10 : 100) * 1000);      /* without a map there is nothing to be quick about */
     }
     alarm(0);
     st = wn_state_poll(&state);

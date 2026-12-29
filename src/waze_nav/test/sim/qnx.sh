@@ -4,7 +4,8 @@
 # RUNS: run.py's OUT folder (runs/ and drives/ of an earlier run or --build). OUT: gets DRIVE.FAULT.out for run.py
 # --raw, and .log (waze_nav's) and .serial. PARTS: tests/qemu of luka-dev/qnx65-armv7-toolchain (startup-virt,
 # libstartup.a, devc-serdebug). Docker images: qnx65-armv7-toolchain:4.9 and QEMU=waze-qemu:local (Debian with qemu-system-arm).
-# The clock goes by instructions (-icount): 1 ns each, about a slow core of the unit, whatever else the computer does.
+# The clock goes by instructions (-icount), about 5 ns each as measured with a loop, whatever else the computer does:
+# good for comparing two versions, no measure of the unit.
 # Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
 set -e
 here=$(cd "$(dirname "$0")" && pwd); src=$(cd "$here/../../.." && pwd)

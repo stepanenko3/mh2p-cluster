@@ -72,7 +72,7 @@ sh test/sim/qnx.sh OUT SERIAL PARTS twins.clean            # the car's own binar
 ```
 
 `-DWN_SIM` changes the clock and writes the readings down; without it `main.c` compiles to the same program as before.
-Faults: card gone, pictures dropped, late or standing still, slow or failing reads, black screen, a call, Google Maps and
+Faults: card gone, pictures dropped, late or standing still, slow or failing reads, a display that fails until it is opened anew, black screen, a call, Google Maps and
 back, a restart, a disconnect. `make_drive.py ... s17` draws three minutes with everything (town, motorway, jams, tunnels, other cards of Waze's over this one, a card that moves, jumps of the distance), `r17` the random drive number 17 (any turn, size, place and form of
 the card, metres or miles), `run.py --faults=clean,mix1,mix2` puts several faults one after another at random times.
 `OUT/report.html` shows a drive with its time line; its head-up display is an imitation.

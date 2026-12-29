@@ -1,7 +1,8 @@
 /*
  * sim - runs waze_nav's own main() on a recorded drive with a clock of its own: as fast as the computer can, or
  * (--real) in real time. A crash in the recording ends main() where it is; it starts again the way waze_nav.sh does.
- *   sim FOLDER WORK [--real] [--cost=MS] [waze_nav's options]        --cost: what a look at the display takes
+ *   sim FOLDER WORK [--real] [--cost=MS] [--stuck=MS] [waze_nav's options]
+ * --cost: what a look at the display takes; --stuck: from then on it fails until the display is opened anew.
  * Writes to stdout, times in ms:  @S the state file as the JAR finds it, @R a reading, @X a crash, @E the end.
  *
  * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -20,7 +21,7 @@ int wn_main(int argc, char **argv);
 struct wn_source { wn_image im; char name[64]; };
 static struct wn_source g_src;
 static jmp_buf g_crash;
-static int g_real, g_over, g_cost;
+static int g_real, g_over, g_cost, g_stuck;
 static long long g_now, g_t0;
 
 static long long clock_ms(void) {
@@ -51,14 +52,16 @@ int sim_read(wn_reader *r, const wn_image *im, wn_reading *o) {
     return rc;
 }
 
-wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log) { (void)what; (void)area; (void)log; return &g_src; }
+wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log) { (void)what; (void)area; (void)log; if (g_stuck && sim_now() - 1000000 > g_stuck) g_stuck = 0; return &g_src; }
 void wn_source_close(wn_source *s) { (void)s; }
+long wn_source_grey_ms(const wn_source *s) { (void)s; return 0; }
 void wn_source_report(wn_source *s, FILE *log) { (void)s; (void)log; }
 int wn_source_other(wn_source *s, int i, wn_image *out, int *id, FILE *log) { (void)s; (void)i; (void)out; (void)id; (void)log; return -1; }
 int wn_source_grab(wn_source *s, wn_image *out) {
     const char *n = play_frame_name();
     char path[400];
     if (g_cost) sim_sleep(g_cost * 1000L);
+    if (g_stuck && sim_now() - 1000000 > g_stuck) return -1;
     if (!n[0] || !strcmp(n, "blind")) return -1;
     if (strcmp(n, s->name)) {
         free((void *)s->im.px); memset(&s->im, 0, sizeof(s->im)); s->name[0] = 0;
@@ -77,7 +80,7 @@ int main(int argc, char **argv) {
     volatile int pause = 5;
     volatile long long up;
     int i, n = 0;
-    if (argc < 3 || play_load(argv[1], argv[2]) != 0) { fprintf(stderr, "sim FOLDER WORK [--real] [--cost=MS] [options]\n"); return 2; }
+    if (argc < 3 || play_load(argv[1], argv[2]) != 0) { fprintf(stderr, "sim FOLDER WORK [--real] [--cost=MS] [--stuck=MS] [options]\n"); return 2; }
     snprintf(st, sizeof(st), "--state=%s/cluster_cp.state", argv[2]);
     snprintf(se, sizeof(se), "--session=%s/session", argv[2]);
     snprintf(vi, sizeof(vi), "--video=%s/video", argv[2]);
@@ -85,6 +88,7 @@ int main(int argc, char **argv) {
     for (i = 3; i < argc && n < 30; i++)
         if (!strcmp(argv[i], "--real")) g_real = 1;
         else if (!strncmp(argv[i], "--cost=", 7)) g_cost = atoi(argv[i] + 7);
+        else if (!strncmp(argv[i], "--stuck=", 8)) g_stuck = atoi(argv[i] + 8);
         else av[n++] = argv[i];
     clean[0] = argv[0]; clean[1] = "--cleanup"; clean[2] = st; clean[3] = NULL;
     g_t0 = clock_ms();

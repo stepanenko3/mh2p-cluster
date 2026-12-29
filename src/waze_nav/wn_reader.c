@@ -24,12 +24,16 @@
 #define MAX_CARDS 6
 #define ICON_MAX  200           /* an icon's largest side */
 #define PI 3.14159265358979323846
+#define RAY_MAX   (ICON_MAX * 2)
 
 typedef struct { int x0, y0, x1, y1, area; } blob;      /* x1, y1 are inside */
+typedef struct { short x0, x1, y; int id; } run;
 
 struct wn_reader {
     int cap;                    /* pixels the buffers hold */
     int32_t *label, *parent;
+    run *run;                   /* the mask's shapes, row by row; painted: r->label shows them */
+    int runs, painted;
     uint8_t *mask;
     int *left, *right;          /* the card's first and last pixel per row */
     int max_h;
@@ -41,6 +45,11 @@ struct wn_reader {
     uint8_t im[ICON_MAX * ICON_MAX], low[ICON_MAX * ICON_MAX];
     int32_t dist[ICON_MAX * ICON_MAX];
     int stack[ICON_MAX * ICON_MAX];
+    /* the pixels of im in order, and every pixel's place: a division each on the unit */
+    int ink[ICON_MAX * ICON_MAX], inks;
+    uint8_t walled[(ICON_MAX + 2) * (ICON_MAX + 2)];    /* open_ring's */
+    int step[16][RAY_MAX];
+    short px[ICON_MAX * ICON_MAX], py[ICON_MAX * ICON_MAX];
 };
 
 const char *wn_turn_name(wn_turn t) {
@@ -62,11 +71,13 @@ wn_reader *wn_reader_new(int max_w, int max_h) {
     r->max_h = max_h;
     r->ways = 100;
     r->label = (int32_t *)malloc((size_t)r->cap * sizeof(int32_t));
-    r->parent = (int32_t *)malloc(((size_t)r->cap / 2 + 2) * sizeof(int32_t));
+    /* a row of w pixels has (w + 1) / 2 runs at most */
+    r->parent = (int32_t *)malloc(((size_t)r->cap / 2 + max_h + max_w + 2) * sizeof(int32_t));
+    r->run = (run *)malloc(((size_t)r->cap / 2 + max_h + 2) * sizeof(run));
     r->mask = (uint8_t *)malloc((size_t)r->cap);
     r->left = (int *)malloc((size_t)max_h * sizeof(int));
     r->right = (int *)malloc((size_t)max_h * sizeof(int));
-    if (!r->label || !r->parent || !r->mask || !r->left || !r->right) { wn_reader_free(r); return NULL; }
+    if (!r->label || !r->parent || !r->run || !r->mask || !r->left || !r->right) { wn_reader_free(r); return NULL; }
     return r;
 }
 
@@ -74,7 +85,7 @@ void wn_reader_ways(wn_reader *r, int n) { r->ways = n < 1 ? 1 : n; }
 
 void wn_reader_free(wn_reader *r) {
     if (!r) return;
-    free(r->label); free(r->parent); free(r->mask); free(r->left); free(r->right);
+    free(r->label); free(r->parent); free(r->run); free(r->mask); free(r->left); free(r->right);
     free(r);
 }
 
@@ -88,49 +99,74 @@ static void join(int32_t *p, int a, int b) {
     if (a < b) p[b] = a; else p[a] = b;
 }
 
-/* Labels r->mask (w x h) 1..n; diag: corners connect as well. */
+/* The next run of ones in the row m from x on: its start, w without one; *end is the pixel behind it. m holds 0 and 1. */
+static int next_run(const uint8_t *m, int w, int x, int *end) {
+    uint32_t v;
+    int from;
+#define WORD(p) (memcpy(&v, __builtin_assume_aligned((p), 4), 4), v)     /* four at a time where nothing changes */
+    while (x < w && !m[x]) {
+        x++;
+        if (!((uintptr_t)(m + x) & 3)) while (x + 4 <= w && !WORD(m + x)) x += 4;
+    }
+    for (from = x; x < w && m[x]; ) {
+        x++;
+        if (!((uintptr_t)(m + x) & 3)) while (x + 4 <= w && WORD(m + x) == 0x01010101u) x += 4;
+    }
+#undef WORD
+    *end = x;
+    return from;
+}
+
+/* The connected shapes of r->mask (w x h), numbered 1..n in the order of their first pixels, as runs in r->run; diag:
+ * corners connect as well. paint() puts the numbers into r->label where they are looked up by place. */
 static int label_mask(wn_reader *r, int w, int h, int diag) {
-    int x, y, n = 0, k = 0, i, lim = r->cap / 2 + 1;
-    int32_t *l = r->label, *p = r->parent;
-    p[0] = 0;
-    for (y = 0; y < h; y++)
-        for (x = 0; x < w; x++) {
-            int at = y * w + x, a = 0;
-            if (!r->mask[at]) { l[at] = 0; continue; }
-            if (x && l[at - 1]) a = l[at - 1];
-            if (y) {
-                int u = l[at - w];
-                if (u) { if (a) join(p, a, u); else a = u; }
-                if (diag) {
-                    int ul = x ? l[at - w - 1] : 0, ur = x + 1 < w ? l[at - w + 1] : 0;
-                    if (ul) { if (a) join(p, a, ul); else a = ul; }
-                    if (ur) { if (a) join(p, a, ur); else a = ur; }
-                }
-            }
-            if (!a) { if (n + 1 >= lim) return 0; a = ++n; p[n] = n; }
-            l[at] = a;
+    int y, i, n = 0, k = 0, up = 0, up_end = 0;
+    int32_t *p = r->parent;
+    run *q = r->run;
+    for (y = 0; y < h; y++) {
+        const uint8_t *m = r->mask + (size_t)y * w;
+        int first = n, x, end;
+        for (x = next_run(m, w, 0, &end); x < w; x = next_run(m, w, end, &end)) {
+            q[n].x0 = (short)x; q[n].x1 = (short)(end - 1); q[n].y = (short)y;
+            p[n] = n;
+            while (up < up_end && q[up].x1 + diag < x) up++;
+            for (i = up; i < up_end && q[i].x0 - diag < end; i++) join(p, i, n);
+            n++;
         }
-    /* a label's parent is never larger than itself */
-    for (i = 1; i <= n; i++) p[i] = p[p[i]];
-    for (i = 1; i <= n; i++) p[i] = p[i] == i ? ++k : p[p[i]];
-    for (i = 0; i < w * h; i++) l[i] = p[l[i]];
+        up = first; up_end = n;
+    }
+    /* a shape's root is its first run */
+    for (i = 0; i < n; i++) q[i].id = p[i] == i ? ++k : q[root(p, i)].id;
+    r->runs = n;
+    r->painted = 0;
     return k;
 }
 
-/* The bounding boxes of the labels; at most max, the largest areas win. */
-static int boxes(const int32_t *l, int w, int h, int n, blob *all) {
-    int x, y, i;
+static void paint(wn_reader *r, int w, int h) {
+    int i, x;
+    if (r->painted) return;
+    memset(r->label, 0, (size_t)w * h * sizeof(int32_t));
+    for (i = 0; i < r->runs; i++) {
+        const run *q = &r->run[i];
+        int32_t *l = r->label + (size_t)q->y * w;
+        for (x = q->x0; x <= q->x1; x++) l[x] = q->id;
+    }
+    r->painted = 1;
+}
+
+/* The bounding boxes of the n shapes, all[1] to all[n]. */
+static void boxes(const wn_reader *r, int w, int h, int n, blob *all) {
+    int i;
     for (i = 0; i <= n; i++) { all[i].x0 = w; all[i].y0 = h; all[i].x1 = all[i].y1 = -1; all[i].area = 0; }
-    for (y = 0; y < h; y++)
-        for (x = 0; x < w; x++) {
-            blob *b = &all[l[y * w + x]];
-            if (x < b->x0) b->x0 = x;
-            if (x > b->x1) b->x1 = x;
-            if (y < b->y0) b->y0 = y;
-            if (y > b->y1) b->y1 = y;
-            b->area++;
-        }
-    return n;
+    for (i = 0; i < r->runs; i++) {
+        const run *q = &r->run[i];
+        blob *b = &all[q->id];
+        if (q->x0 < b->x0) b->x0 = q->x0;
+        if (q->x1 > b->x1) b->x1 = q->x1;
+        if (q->y < b->y0) b->y0 = q->y;
+        b->y1 = q->y;
+        b->area += q->x1 - q->x0 + 1;
+    }
 }
 
 /* ------------------------------------------------------------------ card */
@@ -200,23 +236,19 @@ static int strip_below(const wn_image *im, int x, int y, int w) {
 /* Leaves of r->mask what a (2 thin + 1) square fits into: takes off roads of the card's own colour that touch
  * it.*/
 static void erode(wn_reader *r, int w, int h, int thin) {
-    int x, y, run;
-    for (y = 0; y < h; y++) {                           /* label: the row's result */
+    int x, y, end;
+    uint8_t *row = (uint8_t *)r->label, *down = (uint8_t *)r->parent;   /* room; down: the run down each column, up to 8 */
+    memset(down, 0, (size_t)w);
+    for (y = 0; y < h; y++) {
         const uint8_t *m = r->mask + (size_t)y * w;
-        int32_t *l = r->label + (size_t)y * w;
-        for (x = 0; x < w; x++) l[x] = 0;
-        for (x = 0, run = 0; x < w; x++) {
-            run = m[x] ? run + 1 : 0;
-            if (run > 2 * thin) l[x - thin] = 1;
-        }
+        uint8_t *o = y >= thin ? r->mask + (size_t)(y - thin) * w : NULL;
+        memset(row, 0, (size_t)w);
+        for (x = next_run(m, w, 0, &end); x < w; x = next_run(m, w, end, &end))
+            if (end - x > 2 * thin) memset(row + x + thin, 1, (size_t)(end - x - 2 * thin));
+        for (x = 0; x < w; x++) down[x] = row[x] ? (uint8_t)(down[x] + 1 - (down[x] >> 3)) : 0;
+        if (o) for (x = 0; x < w; x++) o[x] = down[x] > 2 * thin;
     }
-    memset(r->mask, 0, (size_t)w * h);
-    for (x = 0; x < w; x++) r->parent[x] = 0;           /* the run down each column */
-    for (y = 0; y < h; y++)
-        for (x = 0; x < w; x++) {
-            r->parent[x] = r->label[(size_t)y * w + x] ? r->parent[x] + 1 : 0;
-            if (r->parent[x] > 2 * thin) r->mask[(size_t)(y - thin) * w + x] = 1;
-        }
+    memset(r->mask + (size_t)(h > thin ? h - thin : 0) * w, 0, (size_t)(h > thin ? thin : h) * w);
 }
 
 #define EVEN 2
@@ -238,12 +270,13 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
     if (thin) erode(r, w, h, thin);
     n = label_mask(r, w, h, 0);
     if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return 0;
-    boxes(r->label, w, h, n, all);
+    boxes(r, w, h, n, all);
     for (i = 1; i <= n && found < max; i++) {
         int bw = (all[i].x1 - all[i].x0 + 1 + 2 * thin) * 2, bh = (all[i].y1 - all[i].y0 + 1 + 2 * thin) * 2;
         if (bw < 160 || bw > 960 || bh < 44 || bh > 620 || bw * 10 < bh * 7) continue;
         if (all[i].x0 <= thin || all[i].y0 <= thin || all[i].x1 >= w - 1 - thin || all[i].y1 >= h - 1 - thin) continue;
         if (all[i].area * 4 < bw * bh * 4 / 10) continue;
+        paint(r, w, h);
         shape = card_shape(r, &all[i], w, i, light == EVEN, &radius[found]);
         if (!shape || (shape == 1 && (bh > 330 || bw < bh * 3 / 2)) || (shape > 1 && (light == 1 || (thin && !light)))) continue;
         if (shape == 3 && !strip_below(im, (all[i].x0 - thin) * 2, (all[i].y1 + thin) * 2 + 8, bw)) continue;
@@ -261,6 +294,7 @@ typedef struct {
     const wn_image *im;
     wn_rect card;
     int bg, peak;               /* the card's grey, the ink's contrast to it */
+    uint8_t ink[256];           /* a grey's contrast, 255 for the peak's and above */
 } sheet;
 
 static int contrast(const sheet *s, int x, int y) {     /* x, y in the card */
@@ -279,10 +313,10 @@ static void shrink(const sheet *s, const blob *b, int *out) {
             long sum = 0, area = 0;
             for (y = ya / 64; y * 64 < yb; y++) {
                 int fy = (yb < (y + 1) * 64 ? yb : (y + 1) * 64) - (ya > y * 64 ? ya : y * 64);
+                const uint8_t *p = s->im->px + (size_t)(s->card.y + b->y0 + y) * s->im->stride + s->card.x + b->x0;
                 for (x = xa / 64; x * 64 < xb; x++) {
                     int fx = (xb < (x + 1) * 64 ? xb : (x + 1) * 64) - (xa > x * 64 ? xa : x * 64);
-                    int c = contrast(s, b->x0 + x, b->y0 + y) * 255 / s->peak;
-                    sum += (long)(c > 255 ? 255 : c) * (fx * fy / 16);
+                    sum += (long)s->ink[p[x]] * (fx * fy / 16);
                     area += fx * fy / 16;
                 }
             }
@@ -292,13 +326,14 @@ static void shrink(const sheet *s, const blob *b, int *out) {
 
 /* Correlation of two pictures, in thousandths. */
 static int likeness(const int *a, const unsigned char *t) {
-    double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, n = WN_GW * WN_GH, d;
-    int i;
+    int sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, i;       /* 192 products of 16 bits: no overflow */
+    double n = WN_GW * WN_GH, d;
     for (i = 0; i < WN_GW * WN_GH; i++) {
-        sa += a[i]; sb += t[i]; saa += (double)a[i] * a[i]; sbb += (double)t[i] * t[i]; sab += (double)a[i] * t[i];
+        int u = a[i], v = t[i];
+        sa += u; sb += v; saa += u * u; sbb += v * v; sab += u * v;
     }
-    d = (saa - sa * sa / n) * (sbb - sb * sb / n);
-    return d <= 0 ? 0 : (int)(1000.0 * (sab - sa * sb / n) / sqrt(d));
+    d = (saa - (double)sa * sa / n) * (sbb - (double)sb * sb / n);
+    return d <= 0 ? 0 : (int)(1000.0 * (sab - (double)sa * sb / n) / sqrt(d));
 }
 
 /* What the blob reads as, or NULL. height, drop: of a digit's height, percent. digit: 0 a unit's letters, 1 a digit,
@@ -411,12 +446,15 @@ static int read_line(const sheet *s, const blob *b, int n, int i, wn_reading *ou
 
 typedef struct { double x, y; int n; } spot;
 
+#define EACH_INK(r, k, i) for (k = 0; k < (r)->inks && ((i) = (r)->ink[k], 1); k++)
+
 /* The middle of the pixels whose way from the start is a..b. */
-static spot band(const wn_reader *r, int w, int h, int a, int b) {
+static spot band(const wn_reader *r, int a, int b) {
     spot s = { 0, 0, 0 };
-    int i;
-    for (i = 0; i < w * h; i++)
-        if (r->dist[i] >= a && r->dist[i] <= b) { s.x += i % w; s.y += i / w; s.n++; }
+    int i, k;
+    if (a < 0) a = 0;
+    EACH_INK(r, k, i)
+        if (r->dist[i] >= a && r->dist[i] <= b) { s.x += r->px[i]; s.y += r->py[i]; s.n++; }
     if (s.n) { s.x /= s.n; s.y /= s.n; }
     return s;
 }
@@ -424,20 +462,20 @@ static spot band(const wn_reader *r, int w, int h, int a, int b) {
 /* Ways inside the shape from the pixel at, three units a pixel. */
 static int walk(wn_reader *r, int w, int h, int at) {
     int32_t *d = r->dist;
-    int i, x, y, again = 1, far = 0, rounds = 0;
+    int i, k, x, y, again = 1, far = 0, rounds = 0;
     for (i = 0; i < w * h; i++) d[i] = r->im[i] ? 1 << 28 : -1;
     d[at] = 0;
 #define STEP(ox, oy, c) do { int X = x + (ox), Y = y + (oy); if (X >= 0 && Y >= 0 && X < w && Y < h) { \
         int q = d[Y * w + X]; if (q >= 0 && q + (c) < d[i]) { d[i] = q + (c); again = 1; } } } while (0)
     while (again && rounds++ < 400) {
         again = 0;
-        for (y = 0, i = 0; y < h; y++) for (x = 0; x < w; x++, i++) if (d[i] > 0) {
+        EACH_INK(r, k, i) if (d[i] > 0) { x = r->px[i]; y = r->py[i];
             STEP(-1, 0, 3); STEP(0, -1, 3); STEP(-1, -1, 4); STEP(1, -1, 4); }
-        for (y = h - 1, i = w * h - 1; y >= 0; y--) for (x = w - 1; x >= 0; x--, i--) if (d[i] > 0) {
+        for (k = r->inks - 1; k >= 0; k--) if (d[i = r->ink[k]] > 0) { x = r->px[i]; y = r->py[i];
             STEP(1, 0, 3); STEP(0, 1, 3); STEP(1, 1, 4); STEP(-1, 1, 4); }
     }
 #undef STEP
-    for (i = 0; i < w * h; i++) {
+    EACH_INK(r, k, i) {
         if (d[i] >= 1 << 28) { d[i] = -1; continue; }
         if (d[i] > far) far = d[i];
     }
@@ -445,12 +483,12 @@ static int walk(wn_reader *r, int w, int h, int at) {
 }
 
 /* The most pixels on two pixels of way, in the last part of the way, and where that is. */
-static int widest_part(const wn_reader *r, int w, int h, int far, int stroke, int *where) {
+static int widest_part(const wn_reader *r, int far, int stroke, int *where) {
     int n[ICON_MAX * 4 + 8], last = far - stroke * 12, i, a, k, most = 0;
     if (last < stroke * 3) last = stroke * 3;
     if (last < far - ICON_MAX * 4) last = far - ICON_MAX * 4;
     memset(n, 0, sizeof(n));                            /* n[k]: pixels k before the end */
-    for (i = 0; i < w * h; i++) if (r->dist[i] >= last - 2) n[far - r->dist[i]]++;
+    EACH_INK(r, k, i) if (r->dist[i] >= last - 2) n[far - r->dist[i]]++;
     for (a = far - 3; a > last; a--) {
         int sum = 0;
         for (k = a - 3; k <= a + 2; k++) sum += n[far - k];
@@ -467,13 +505,12 @@ static hole holes(wn_reader *r, int w, int h, int H) {
     int i, n = 0, most = 0;
     uint8_t *m = r->low;                /* 0 empty, 1 ink, 2 seen */
 #define PUSH(j) do { if (!m[j]) { m[j] = 2; r->stack[n++] = (j); } } while (0)
-    for (i = 0; i < w * h; i++) {
-        int edge = i < w || i >= w * (h - 1) || i % w == 0 || i % w == w - 1;
-        if (edge && !m[i]) {
+    for (i = 0; i < w * h; i += i < w || i >= w * (h - 1) || w < 2 || r->px[i] ? 1 : w - 1) {     /* the frame's edge */
+        if (!m[i]) {
             n = 0; PUSH(i);
             while (n) { int j = r->stack[--n];
-                if (j % w) PUSH(j - 1);
-                if (j % w < w - 1) PUSH(j + 1);
+                if (r->px[j]) PUSH(j - 1);
+                if (r->px[j] < w - 1) PUSH(j + 1);
                 if (j >= w) PUSH(j - w);
                 if (j < w * (h - 1)) PUSH(j + w); }
         }
@@ -483,7 +520,7 @@ static hole holes(wn_reader *r, int w, int h, int H) {
             double sx = 0, sy = 0;
             int area = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
             n = 0; PUSH(i);
-            while (n) { int j = r->stack[--n], x = j % w, y = j / w;
+            while (n) { int j = r->stack[--n], x = r->px[j], y = r->py[j];
                 area++; sx += x; sy += y;
                 if (x < x0) x0 = x;
                 if (x > x1) x1 = x;
@@ -551,15 +588,16 @@ static int chequered(const uint8_t *im, int w, int x0, int y0, int x1, int y1) {
 /* A ring that is not closed (the way round it alone, the rest too faint to see): the point from which ink lies equally
  * far in most directions. Returns the share of the directions, in percent. */
 #define RAYS 16
-static int ring_at(const wn_reader *r, int w, int fh, int H, int x, int y, short step[RAYS][2], hole *o, int best) {
+/* r->walled is the shape with a wall of 2 around it, w pixels a row; step: the way of each ray from its start, in places. */
+static int ring_at(const wn_reader *r, int w, int H, int x, int y, hole *o, int best) {
+    const uint8_t *from = r->walled + (size_t)(y + 1) * w + x + 1;
     int d[RAYS], k, n, m, at, far = H * 9 / 10, met = 0;
-    if (r->im[y * w + x]) return best;
+    if (*from) return best;
     for (k = 0; k < RAYS; k++) {
-        int fx = x * 256 + 128, fy = y * 256 + 128;
+        const int *step = r->step[k];
         for (n = 1, d[k] = 0; n < far; n++) {
-            int X = (fx += step[k][0]) >> 8, Y = (fy += step[k][1]) >> 8;
-            if (X < 0 || Y < 0 || X >= w || Y >= fh) break;
-            if (r->im[Y * w + X]) { d[k] = n; met++; break; }
+            int v = from[step[n]];
+            if (v) { if (v == 1) { d[k] = n; met++; } break; }
         }
         if ((met + RAYS - 1 - k) * 100 / RAYS <= best) return best;     /* no better any more */
     }
@@ -570,20 +608,22 @@ static int ring_at(const wn_reader *r, int w, int fh, int H, int x, int y, short
     return best;
 }
 
-static int open_ring(const wn_reader *r, int w, int fh, int H, hole *o) {
-    int x, y, k, best = 30, gap = H / 9 < 2 ? 2 : H / 9, cx, cy;
-    short step[RAYS][2];
+static int open_ring(wn_reader *r, int w, int fh, int H, hole *o) {
+    int x, y, k, n, best = 30, gap = H / 9 < 2 ? 2 : H / 9, cx, cy, W = w + 2, far = H * 9 / 10;
+    if (far > RAY_MAX) return 0;                        /* an icon this small beside such digits is no icon */
+    memset(r->walled, 2, (size_t)W * (fh + 2));
+    for (y = 0; y < fh; y++) memcpy(r->walled + (size_t)(y + 1) * W + 1, r->im + (size_t)y * w, (size_t)w);
     for (k = 0; k < RAYS; k++) {
-        step[k][0] = (short)floor(256 * sin(k * 2 * PI / RAYS) + .5);
-        step[k][1] = (short)floor(-256 * cos(k * 2 * PI / RAYS) + .5);
+        int dx = (int)floor(256 * sin(k * 2 * PI / RAYS) + .5), dy = (int)floor(-256 * cos(k * 2 * PI / RAYS) + .5);
+        for (n = 0; n < far; n++) r->step[k][n] = ((128 + n * dy) >> 8) * W + ((128 + n * dx) >> 8);
     }
     for (y = H / 4; y < fh - H / 4; y += gap)
-        for (x = H / 4; x < w - H / 4; x += gap) best = ring_at(r, w, fh, H, x, y, step, o, best);
+        for (x = H / 4; x < w - H / 4; x += gap) best = ring_at(r, W, H, x, y, o, best);
     if (best <= 30) return 0;
     cx = (int)o->x; cy = (int)o->y;             /* and once more close to the best point */
     for (y = cy - gap + 1; y < cy + gap; y++)
         for (x = cx - gap + 1; x < cx + gap; x++)
-            if (x >= 0 && y >= 0 && x < w && y < fh) best = ring_at(r, w, fh, H, x, y, step, o, best);
+            if (x >= 0 && y >= 0 && x < w && y < fh) best = ring_at(r, W, H, x, y, o, best);
     return best;
 }
 #undef RAYS
@@ -591,17 +631,17 @@ static int open_ring(const wn_reader *r, int w, int fh, int H, hole *o) {
 /* The two barbs of an open arrow head (the shape's two farthest ends, nothing between them and the line): the tip lies
  * before their middle. cut: the way from which on a pixel belongs to the ends. */
 static int barbs_at(wn_reader *r, int w, int fh, int cut, int stroke, spot *head, spot *tip) {
-    int i, n, k = 0;
+    int i, n, q, k = 0;
     spot s[2];
     double dx, dy, l, sg;
     if (cut < stroke * 6) return 0;
-    for (i = 0; i < w * fh; i++) r->low[i] = r->dist[i] >= cut;
-    for (i = 0; i < w * fh; i++) {
+    EACH_INK(r, q, i) r->low[i] = r->dist[i] >= cut;
+    EACH_INK(r, q, i) {
         double sx = 0, sy = 0; int c = 0;
         if (r->low[i] != 1) continue;
         r->low[i] = 2; r->stack[0] = i; n = 1;
         while (n) {
-            int j = r->stack[--n], X = j % w, Y = j / w, ax, ay;
+            int j = r->stack[--n], X = r->px[j], Y = r->py[j], ax, ay;
             sx += X; sy += Y; c++;
             for (ay = Y - 1; ay <= Y + 1; ay++) for (ax = X - 1; ax <= X + 1; ax++)
                 if (ax >= 0 && ay >= 0 && ax < w && ay < fh && r->low[ay * w + ax] == 1) { r->low[ay * w + ax] = 2; r->stack[n++] = ay * w + ax; }
@@ -638,6 +678,7 @@ static int barbs_at(wn_reader *r, int w, int fh, int cut, int stroke, spot *head
 
 static int barbs(wn_reader *r, int w, int fh, int far, int stroke, spot *head, spot *tip) {
     int m;
+    memset(r->low, 0, (size_t)w * fh);
     for (m = 5; m <= 16; m++) if (barbs_at(r, w, fh, far - stroke * 3 * m / 10, stroke, head, tip)) return 1;
     return 0;
 }
@@ -686,12 +727,13 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
 static int one_top(const wn_reader *r, int w, int fh, int stroke, double foot, double tip) {
     int x, y = 0, i, runs = 0, on = 0, n = 0;
     double at = 0;
-    for (i = 0; i < w * fh && !r->im[i]; i++) ;
-    for (x = i % w, y = i / w; x < w && y < fh; x++) if (r->im[y * w + x]) { at += x; n++; }
+    if (!r->inks) return 0;
+    i = r->ink[0];
+    for (x = r->px[i], y = r->py[i]; x < w && y < fh; x++) if (r->im[y * w + x]) { at += x; n++; }
     if (!n || fabs(tip - foot) < 1) return 0;
     at = (at / n - foot) / (tip - foot);
     if (at < .25 || at > .75) return 0;
-    y = i / w + stroke / 2;
+    y = r->py[i] + stroke / 2;
     if (y >= fh) return 0;
     for (x = 0; x < w; x++) { int v = r->im[y * w + x]; if (v && !on) runs++; on = v; }
     return runs == 1;
@@ -700,19 +742,19 @@ static int one_top(const wn_reader *r, int w, int fh, int stroke, double foot, d
 /* Waze's U-turn as a hook: its way in ends higher up than the head, which points straight down. Looked at from the
  * other end. */
 static int hook(wn_reader *r, int w, int fh, wn_reading *out) {
-    int i, at = 0, far, area = 0, stroke, widest, wide_at = 0;
+    int i, k, at = 0, far, area = 0, stroke, widest, wide_at = 0;
     spot tip, head, foot;
     double ang;
-    for (i = 0; i < w * fh; i++) if (r->dist[i] > r->dist[at]) at = i;
+    EACH_INK(r, k, i) if (r->dist[i] > r->dist[at]) at = i;
     far = walk(r, w, fh, at);
-    for (i = 0; i < w * fh; i++) area += r->dist[i] >= 0;
+    EACH_INK(r, k, i) area += r->dist[i] >= 0;
     if (far < 9) return 0;
     stroke = 3 * area / far;
-    foot = band(r, w, fh, 0, stroke * 3);
-    widest = widest_part(r, w, fh, far, stroke, &wide_at);
+    foot = band(r, 0, stroke * 3);
+    widest = widest_part(r, far, stroke, &wide_at);
     if (widest < 2 * stroke * 145 / 100 || far - wide_at < stroke * 3 * 6 / 10 || far < stroke * 3 * 6) return 0;
-    tip = band(r, w, fh, far - 4, far);
-    head = band(r, w, fh, wide_at - 2, wide_at + 3);
+    tip = band(r, far - 4, far);
+    head = band(r, wide_at - 2, wide_at + 3);
     ang = heading(tip.x - head.x, tip.y - head.y);
     if (fabs(ang) < 160 || tip.y < foot.y || fabs(tip.x - foot.x) < 2 * stroke) return 0;
     if (!one_top(r, w, fh, stroke, foot.x, tip.x)) return 0;
@@ -722,30 +764,30 @@ static int hook(wn_reader *r, int w, int fh, wn_reading *out) {
 }
 
 /* The end of the shape in the direction dx, dy, among what is no nearer than `from`. */
-static spot foremost(const wn_reader *r, int w, int fh, int from, double dx, double dy) {
+static spot foremost(const wn_reader *r, int from, double dx, double dy) {
     double l = sqrt(dx * dx + dy * dy), most = -1e9, sx = 0, sy = 0;
     spot t = { 0, 0, 0 };
-    int i;
+    int i, k;
     if (l < .01) l = .01;
-    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) {
-        double d = ((i % w) * dx + (i / w) * dy) / l;
+    EACH_INK(r, k, i) if (r->dist[i] >= from) {
+        double d = (r->px[i] * dx + r->py[i] * dy) / l;
         if (d > most) most = d;
     }
-    for (i = 0; i < w * fh; i++)
-        if (r->dist[i] >= from && ((i % w) * dx + (i / w) * dy) / l > most - 1.2) { sx += i % w; sy += i / w; t.n++; }
+    EACH_INK(r, k, i)
+        if (r->dist[i] >= from && (r->px[i] * dx + r->py[i] * dy) / l > most - 1.2) { sx += r->px[i]; sy += r->py[i]; t.n++; }
     if (t.n) { t.x = sx / t.n; t.y = sy / t.n; }
     return t;
 }
 
 /* How uneven the head is on both sides of the line from its middle to a tip: the mean offset of its slices, in pixels.
  * Small for the real tip, large for a barb's. */
-static double lopsided(const wn_reader *r, int w, int fh, spot tip, spot head) {
+static double lopsided(const wn_reader *r, spot tip, spot head) {
     double dx = head.x - tip.x, dy = head.y - tip.y, l = sqrt(dx * dx + dy * dy), sum[64] = { 0 }, all = 0;
-    int i, n[64] = { 0 }, area = 0;
+    int i, k, n[64] = { 0 }, area = 0;
     if (l < 1) return 1e9;
     dx /= l; dy /= l;
-    for (i = 0; i < w * fh; i++) if (r->im[i]) {
-        double x = i % w - tip.x, y = i / w - tip.y, along = x * dx + y * dy;
+    EACH_INK(r, k, i) {
+        double x = r->px[i] - tip.x, y = r->py[i] - tip.y, along = x * dx + y * dy;
         if (along < 0 || along > 1.3 * l || along >= 63 || fabs(y * dx - x * dy) > 2.5 * l + 3) continue;
         sum[(int)along] += y * dx - x * dy; n[(int)along]++; area++;
     }
@@ -754,9 +796,9 @@ static double lopsided(const wn_reader *r, int w, int fh, spot tip, spot head) {
 }
 
 /* How far the shape reaches beyond the tip, on the side the tip is on. */
-static double beyond(const wn_reader *r, int w, int fh, spot tip, spot foot) {
-    int i, l = w, q = 0;
-    for (i = 0; i < w * fh; i++) if (r->im[i]) { if (i % w < l) l = i % w; if (i % w > q) q = i % w; }
+static double beyond(const wn_reader *r, int w, spot tip, spot foot) {
+    int i, k, l = w, q = 0;
+    EACH_INK(r, k, i) { if (r->px[i] < l) l = r->px[i]; if (r->px[i] > q) q = r->px[i]; }
     return tip.x > foot.x ? q - tip.x : tip.x - l;
 }
 
@@ -767,17 +809,17 @@ static int head_axis(wn_reader *r, int w, int fh, int far, int stroke, spot *hea
     int k, i, n = 0, from = far - stroke * 3 * 7;
     int32_t *at = r->stack;                             /* the pixels of that part */
     if (from < 0) from = 0;
-    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) at[n++] = i;
+    EACH_INK(r, k, i) if (r->dist[i] >= from) at[n++] = i;
     for (k = 0; k < 24; k++) {
         double ux = sin(k * PI / 12), uy = -cos(k * PI / 12), l, dx, dy, wide = 0, most = -1e9;
         int back = 0, a;
         spot t = { 0, 0, 0 }, c = { 0, 0, 0 }, h;
-        for (i = 0; i < n; i++) { l = at[i] % w * ux + at[i] / w * uy; if (l > most) most = l; }
-        for (i = 0; i < n; i++) if (at[i] % w * ux + at[i] / w * uy > most - 1.2) { t.x += at[i] % w; t.y += at[i] / w; t.n++; }
+        for (i = 0; i < n; i++) { l = r->px[at[i]] * ux + r->py[at[i]] * uy; if (l > most) most = l; }
+        for (i = 0; i < n; i++) if (r->px[at[i]] * ux + r->py[at[i]] * uy > most - 1.2) { t.x += r->px[at[i]]; t.y += r->py[at[i]]; t.n++; }
         if (!t.n) continue;
         t.x /= t.n; t.y /= t.n;
         for (i = 0; i < n; i++) {
-            double x = at[i] % w - t.x, y = at[i] / w - t.y;
+            double x = r->px[at[i]] - t.x, y = r->py[at[i]] - t.y;
             if (x * x + y * y <= rho * rho) { c.x += x; c.y += y; c.n++; }
         }
         if (!c.n) continue;
@@ -787,7 +829,7 @@ static int head_axis(wn_reader *r, int w, int fh, int far, int stroke, spot *hea
         if (dx * ux + dy * uy < .8) continue;           /* the outermost along its own axis */
         most = -1e9;
         for (i = 0; i < n; i++) {
-            double x = at[i] % w - t.x, y = at[i] / w - t.y, al = -x * dx - y * dy, ac = fabs(x * dy - y * dx);
+            double x = r->px[at[i]] - t.x, y = r->py[at[i]] - t.y, al = -x * dx - y * dy, ac = fabs(x * dy - y * dx);
             if (-al > most) most = -al;
             if (al > .35 * rho && al <= rho && ac > wide) wide = ac;
         }
@@ -798,7 +840,7 @@ static int head_axis(wn_reader *r, int w, int fh, int far, int stroke, spot *hea
         }
         if (back < 7) continue;
         h.x = t.x - dx * rho * .8; h.y = t.y - dy * rho * .8; h.n = 1;
-        l = lopsided(r, w, fh, t, h) / stroke;
+        l = lopsided(r, t, h) / stroke;
         if (l < best) { best = l; *tip = t; *head = h; }
     }
     return best < .2;
@@ -806,26 +848,26 @@ static int head_axis(wn_reader *r, int w, int fh, int far, int stroke, spot *hea
 
 /* A roundabout's exit points away from its middle: its tip is what lies farthest out in the last part of the way, with
  * the head even on both sides of the ray through it. */
-static int exit_head(const wn_reader *r, int w, int fh, int far, int stroke, const hole *o, spot *head, spot *tip) {
+static int exit_head(const wn_reader *r, int far, int stroke, const hole *o, spot *head, spot *tip) {
     double most = 0, dx, dy, l, rho = 2.6 * stroke, wide = 0, sum[64] = { 0 }, all = 0;
-    int i, n = 0, from = far - stroke * 3 * 6;
+    int i, k, n = 0, from = far - stroke * 3 * 6;
     spot t = { 0, 0, 0 };
-    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) {
-        l = (i % w - o->x) * (i % w - o->x) + (i / w - o->y) * (i / w - o->y);
+    EACH_INK(r, k, i) if (r->dist[i] >= from) {
+        l = (r->px[i] - o->x) * (r->px[i] - o->x) + (r->py[i] - o->y) * (r->py[i] - o->y);
         if (l > most) most = l;
     }
     most = sqrt(most) - 1.2;
-    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) {
-        l = (i % w - o->x) * (i % w - o->x) + (i / w - o->y) * (i / w - o->y);
-        if (l > most * most) { t.x += i % w; t.y += i / w; t.n++; }
+    EACH_INK(r, k, i) if (r->dist[i] >= from) {
+        l = (r->px[i] - o->x) * (r->px[i] - o->x) + (r->py[i] - o->y) * (r->py[i] - o->y);
+        if (l > most * most) { t.x += r->px[i]; t.y += r->py[i]; t.n++; }
     }
     if (!t.n) return 0;
     t.x /= t.n; t.y /= t.n;
     dx = t.x - o->x; dy = t.y - o->y; l = sqrt(dx * dx + dy * dy);
     if (l < o->r + 2 * stroke) return 0;
     dx /= l; dy /= l;
-    for (i = 0; i < w * fh; i++) if (r->im[i]) {
-        double x = i % w - o->x, y = i / w - o->y, al = (t.x - i % w) * dx + (t.y - i / w) * dy, ac = (i % w - t.x) * dy - (i / w - t.y) * dx;
+    EACH_INK(r, k, i) {
+        double x = r->px[i] - o->x, y = r->py[i] - o->y, al = (t.x - r->px[i]) * dx + (t.y - r->py[i]) * dy, ac = (r->px[i] - t.x) * dy - (r->py[i] - t.y) * dx;
         if (x * x + y * y < (o->r + 1.3 * stroke) * (o->r + 1.3 * stroke)) continue;    /* the ring, brighter on one side */
         if (al < 0 || al >= rho || al >= 63 || fabs(ac) > 3 * stroke) continue;
         sum[(int)al] += ac; n++;
@@ -840,7 +882,7 @@ static int exit_head(const wn_reader *r, int w, int fh, int far, int stroke, con
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
-    int x, y, i, at = -1, far, open, stroke = 0, widest = 0, wide_at = 0, best = 1 << 20, a;
+    int x, y, i, k, at = -1, far, open, stroke = 0, widest = 0, wide_at = 0, best = 1 << 20, a;
     spot tip = { 0, 0, 0 }, head = { 0, 0, 0 }, s0, s1;
     double ang, off;
     hole o = holes(r, w, fh, H);
@@ -865,28 +907,28 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     far = walk(r, w, fh, at);
     if (far < h * 3 * 6 / 10) return odd(out, "way too short");
     /* it goes up from there */
-    s0 = band(r, w, fh, 0, stroke * 3);
-    s1 = band(r, w, fh, stroke * 3, stroke * 6);
+    s0 = band(r, 0, stroke * 3);
+    s1 = band(r, stroke * 3, stroke * 6);
     if (!s1.n || s0.y - s1.y < 0.6 * stroke || fabs(s1.x - s0.x) > 0.8 * (s0.y - s1.y)) return odd(out, "way in not upwards");
     if (o.round && road_round(r, w, fh, &o, stroke) < ROAD) return odd(out, "a hole without a road round it");
-    if (o.round && exit_head(r, w, fh, far, stroke, &o, &head, &tip)) open = 2;
+    if (o.round && exit_head(r, far, stroke, &o, &head, &tip)) open = 2;
     else if (barbs(r, w, fh, far, stroke, &head, &tip)) open = 1;
     else open = !o.round && head_axis(r, w, fh, far, stroke, &head, &tip) ? 2 : 0;
     /* the head: where the shape is widest in the last part of the way */
-    if (!open) widest = widest_part(r, w, fh, far, stroke, &wide_at);     /* a slanted front counts more than its width */
+    if (!open) widest = widest_part(r, far, stroke, &wide_at);     /* a slanted front counts more than its width */
     if (!open) {
         if (widest < 2 * stroke * 145 / 100) return !ring && hook(r, w, fh, out) ? WN_OK : odd(out, "no arrow head");
         if (far - wide_at < stroke * 3 * 6 / 10) return odd(out, "blunt end");
-        tip = band(r, w, fh, far - 4, far);
-        head = band(r, w, fh, wide_at - 2, wide_at + 3);
+        tip = band(r, far - 4, far);
+        head = band(r, wide_at - 2, wide_at + 3);
         /* the head goes on where its line went: half of an open head does not */
-        s1 = band(r, w, fh, wide_at - stroke * 9, wide_at - stroke * 6);
+        s1 = band(r, wide_at - stroke * 9, wide_at - stroke * 6);
         if (s1.n) {
             /* a barb can be as far a walk as the tip: the tip is what reaches furthest the way the line goes */
-            spot t = foremost(r, w, fh, wide_at, head.x - s1.x, head.y - s1.y);
-            t = foremost(r, w, fh, wide_at, t.x - head.x, t.y - head.y);
-            off = lopsided(r, w, fh, t, head);
-            if (off < .22 * stroke && off < lopsided(r, w, fh, tip, head)) tip = t;
+            spot t = foremost(r, wide_at, head.x - s1.x, head.y - s1.y);
+            t = foremost(r, wide_at, t.x - head.x, t.y - head.y);
+            off = lopsided(r, t, head);
+            if (off < .22 * stroke && off < lopsided(r, tip, head)) tip = t;
             double d = heading(tip.x - head.x, tip.y - head.y) - heading(head.x - s1.x, head.y - s1.y);
             while (d > 180) d -= 360;
             while (d < -180) d += 360;
@@ -894,7 +936,8 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
         }
     }
     ang = heading(tip.x - head.x, tip.y - head.y);
-    for (i = 0, a = 0; i < w * fh; i++) if (r->im[i] && r->dist[i] < 0) a++;
+    a = 0;
+    EACH_INK(r, k, i) if (r->dist[i] < 0) a++;
     if (a * 12 > w * h) return odd(out, "more than one shape");
 
     if (!o.round && !o.count) {
@@ -941,7 +984,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     if (a >= 45 && a < 72 && fabs(off) >= .6) return odd(out, "between slight and square");
     if (a >= 62 && a < 78 && fabs(off) < .55) return odd(out, "between square and slight");
     /* the tip is the outermost point (.05 of the height in all pictures); beyond a barb taken for it there is the real one */
-    if (a < 158 && beyond(r, w, fh, tip, s0) > .07 * h) return odd(out, "a barb for a tip");
+    if (a < 158 && beyond(r, w, tip, s0) > .07 * h) return odd(out, "a barb for a tip");
     if (a < 70) out->turn = ang > 0 ? WN_SLIGHT_RIGHT : WN_SLIGHT_LEFT;
     else if (a < 113) out->turn = ang > 0 ? WN_RIGHT : WN_LEFT;
     else if (a < 158) out->turn = ang > 0 ? WN_SHARP_RIGHT : WN_SHARP_LEFT;
@@ -950,7 +993,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
         if (!one_top(r, w, fh, stroke, s0.x, tip.x)) return odd(out, "a U-turn without its bow");
         /* the line comes down into the head (161 degrees and more, however small); a sharp turn, its lower barb taken for
          * the tip, comes aslant (137) */
-        s1 = band(r, w, fh, wide_at - stroke * 6, wide_at - stroke * 3);
+        s1 = band(r, wide_at - stroke * 6, wide_at - stroke * 3);
         if (!open && s1.n && fabs(heading(head.x - s1.x, head.y - s1.y)) < 150) return odd(out, "a U-turn's line aslant");
         out->turn = off > 0 ? WN_UTURN_RIGHT : WN_UTURN_LEFT;
     }
@@ -991,18 +1034,25 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
     }
     s.peak = i;
     if (s.peak < 48) return WN_NO_TEXT;                 /* a dimmed picture; what follows goes by the peak */
+    for (i = 0; i < 256; i++) { int v = abs(i - s.bg) * 255 / s.peak; s.ink[i] = (uint8_t)(v > 255 ? 255 : v); }
 
     all = NULL;
     for (i = 0; i < 4 && st != WN_OK && st != WN_ODD_ICON; i++) {
         int thr = s.peak * (i == 0 ? 50 : i == 1 ? 64 : i == 2 ? 80 : 40) / 100, k, m = 0;
+        uint8_t over[256];
+        for (k = 0; k < 256; k++) over[k] = abs(k - s.bg) > thr;
         for (y = 0; y < c->h; y++) {
             uint8_t *q = r->mask + (size_t)y * c->w;
-            for (x = 0; x < c->w; x++) q[x] = x >= r->left[y] && x <= r->right[y] && contrast(&s, x, y) > thr;
+            const uint8_t *p = im->px + (size_t)(c->y + y) * im->stride + c->x;
+            int a = r->left[y] < c->w ? r->left[y] : c->w, z = r->right[y] + 1 > a ? r->right[y] + 1 : a;
+            memset(q, 0, (size_t)a);
+            for (x = a; x < z; x++) q[x] = over[p[x]];
+            memset(q + z, 0, (size_t)(c->w - z));
         }
         n = label_mask(r, c->w, c->h, 1);
         free(all);
         if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return WN_NO_TEXT;
-        boxes(r->label, c->w, c->h, n, all);
+        boxes(r, c->w, c->h, n, all);
         for (k = 1; k <= n; k++) if (all[k].area >= 6) { if (m < MAX_BLOBS) b[m] = all[k]; m++; }
         if (m > MAX_BLOBS) continue;                    /* a picture, no card */
         qsort(b, (size_t)m, sizeof(blob), by_x);
@@ -1049,6 +1099,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                 if (above) { if (y1 >= line.y0) y1 = line.y0 - 1; if (x1 >= c->w) x1 = c->w - 1; }
                 else if (x1 >= line.x0) x1 = line.x0 - 1;
                 if (y1 >= c->h) y1 = c->h - 1;
+                paint(r, c->w, c->h);
                 for (x = ic.x0; x <= ic.x1 && !id; x++) id = r->label[ic.y1 * c->w + x];
                 /* its label: the lowest row may hold another shape's pixel, so compare boxes */
                 for (j = 1; j <= n; j++) if (!memcmp(&all[j], &ic, sizeof(ic))) id = j;
@@ -1068,12 +1119,13 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                     wn_status before = t;
                     int fw = x1 - x0 + 1, fh = y1 - y0 + 1;
                     low = s.peak * (faint ? 3 : 14) / 100;
+                    r->inks = 0;
                     for (y = 0; y < fh; y++)
-                        for (x = 0; x < fw; x++)
-{
-                            int X = x0 + x, Y = y0 + y;
-                            r->im[y * fw + x] = r->label[(size_t)Y * c->w + X] == id;
-                            r->low[y * fw + x] = X >= r->left[Y] && X <= r->right[Y] && contrast(&s, X, Y) > low;
+                        for (x = 0; x < fw; x++) {
+                            int X = x0 + x, Y = y0 + y, at = y * fw + x;
+                            if ((r->im[at] = r->label[(size_t)Y * c->w + X] == id)) r->ink[r->inks++] = at;
+                            r->low[at] = X >= r->left[Y] && X <= r->right[Y] && contrast(&s, X, Y) > low;
+                            r->px[at] = (short)x; r->py[at] = (short)y;
                         }
                     out->why[0] = 0;
                     if (chequered(r->im, fw, ic.x0 - x0, ic.y0 - y0, ic.x1 - x0, ic.y1 - y0)) { out->turn = WN_ARRIVE; out->angle = 0; t = WN_OK; }
@@ -1102,7 +1154,7 @@ static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
     if (!i || i > w * h / 3) return 0;                  /* a night picture */
     n = label_mask(r, w, h, 1);
     if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return 0;
-    boxes(r->label, w, h, n, all);
+    boxes(r, w, h, n, all);
     for (i = 1; i <= n && found < max; i++) {
         const blob *b = &all[i];
         int H = b->y1 - b->y0 + 1, W = b->x1 - b->x0 + 1, top, bottom, left, right, known = 0;
@@ -1134,11 +1186,31 @@ static const struct { int light, limit, thin; } tries[] = {
     { 0, 8, 3 }, { 0, 20, 3 }, { EVEN, 3, 0 }, { EVEN, 2, 1 } };
 #define TRIES (int)(sizeof(tries) / sizeof(tries[0]))
 
+/* The white cards. One card may give a box for each of its lines, so only another turn makes it two. */
+static void try_white(wn_reader *r, const wn_image *im, wn_reading *best) {
+    wn_rect cards[MAX_CARDS];
+    wn_reading rd;
+    int i, n = find_white(r, im, cards, MAX_CARDS);
+    for (i = 0; i < n; i++) {
+        memset(&rd, 0, sizeof(rd));
+        rd.status = read_card(r, im, &cards[i], 1, 0, &rd);
+        if (rd.status == WN_OK && best->status == WN_OK
+            && (rd.turn != best->turn || rd.angle != best->angle || rd.meters != best->meters)) {
+            memset(best, 0, sizeof(*best));
+            snprintf(best->why, sizeof(best->why), "two cards");
+            best->status = WN_ODD_ICON;
+            return;
+        }
+        if (rd.status > best->status) *best = rd;
+    }
+}
+
 /* One way to find cards, and the best reading of them. Two cards with a turn: which one? Then none. */
 static void try_cards(wn_reader *r, const wn_image *im, int t, wn_reading *best) {
     wn_rect cards[MAX_CARDS];
     int radius[MAX_CARDS + 1], i, n;
     wn_reading rd;
+    if (t == TRIES) { try_white(r, im, best); return; }
     n = find_cards(r, im, tries[t].light, tries[t].limit, tries[t].thin, cards, radius, MAX_CARDS);
     for (i = 0; i < n; i++) {
         memset(&rd, 0, sizeof(rd));
@@ -1154,9 +1226,7 @@ static void try_cards(wn_reader *r, const wn_image *im, int t, wn_reading *best)
 }
 
 static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
-    wn_rect cards[MAX_CARDS];
-    wn_reading rd;
-    int t, i, n, k;
+    int t, k;
     if (r->ways > TRIES) r->next = 0;
     for (k = 0; k < r->ways && r->next < TRIES; k++) {
         wn_status was = best->status;
@@ -1166,15 +1236,13 @@ static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
         if (best->status > was && best->status >= WN_ODD_ICON) { r->near = best->card; r->near_try = t; r->near_n = 0; }
         if (best->status == WN_OK) { r->next = t; return; }
     }
-    if (k == r->ways) return;           /* the other ways in the next pictures */
-    r->next = 0;
+    if (k == r->ways) {                 /* the other ways in the next pictures; but a white card is looked for where one was */
+        if (r->near_try != TRIES || best->status >= WN_ODD_ICON) return;
+        r->near_try = 0;
+    } else r->next = 0;
     if (best->status < WN_ODD_ICON) {
-        n = find_white(r, im, cards, MAX_CARDS);
-        for (i = 0; i < n; i++) {
-            memset(&rd, 0, sizeof(rd));
-            rd.status = read_card(r, im, &cards[i], 1, 0, &rd);
-            if (rd.status > best->status) *best = rd;
-        }
+        try_white(r, im, best);
+        if (best->status >= WN_ODD_ICON && best->card.w) { r->near = best->card; r->near_try = TRIES; r->near_n = 0; }
     }
 }
 
@@ -1200,7 +1268,7 @@ int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
         }
         if (best.status < WN_ODD_ICON || !strcmp(best.why, "two cards")) {
             memset(&best, 0, sizeof(best));
-            if (r->near.w) r->next = r->near_try;
+            if (r->near.w) r->next = r->near_try % TRIES;
             r->near.w = 0;
             whole_picture(r, im, &best);
         }

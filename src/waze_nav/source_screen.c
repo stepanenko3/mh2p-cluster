@@ -21,7 +21,25 @@ struct wn_source {
     int stride, w, h;
     wn_rect area;
     uint8_t *luma;
+    long long grey_us;
 };
+
+static long long now_us(void) { struct timeval v; gettimeofday(&v, NULL); return (long long)v.tv_sec * 1000000 + v.tv_usec; }
+
+/* A row of B G R x pixels as greys. A display's buffer may be memory the processor does not cache, where every single
+ * read is slow: so it is fetched in one go, a piece at a time. */
+static void grey_row(const uint8_t *from, uint8_t *o, int w) {
+    uint8_t piece[1024];
+    while (w > 0) {
+        int n = w < (int)sizeof(piece) / 4 ? w : (int)sizeof(piece) / 4, x;
+        const uint8_t *p = piece;
+        memcpy(piece, from, (size_t)n * 4);
+        for (x = 0; x < n; x++, p += 4) o[x] = (uint8_t)((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8);
+        from += n * 4; o += n; w -= n;
+    }
+}
+
+long wn_source_grey_ms(const wn_source *s) { return (long)(s->grey_us / 1000); }
 
 void wn_source_close(wn_source *s) {
     if (!s) return;
@@ -80,13 +98,14 @@ bad:
 }
 
 int wn_source_grab(wn_source *s, wn_image *out) {
-    int x, y;
+    int y;
+    long long a;
     if (screen_read_display(s->disp, s->buf, 0, NULL, 0) != 0) return -1;
-    for (y = 0; y < s->area.h; y++) {
-        const uint8_t *p = s->ptr + (size_t)(s->area.y + y) * s->stride + s->area.x * 4;
-        uint8_t *o = s->luma + (size_t)y * s->area.w;
-        for (x = 0; x < s->area.w; x++, p += 4) o[x] = (uint8_t)((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8);    /* B G R */
-    }
+    a = now_us();
+    for (y = 0; y < s->area.h; y++)
+        grey_row(s->ptr + (size_t)(s->area.y + y) * s->stride + s->area.x * 4, s->luma + (size_t)y * s->area.w, s->area.w);
+    a = now_us() - a;
+    if (a > 0 && a < 10000000) s->grey_us += a;         /* the unit's clock may be set meanwhile */
     out->px = s->luma; out->w = s->area.w; out->h = s->area.h; out->stride = s->area.w;
     return 0;
 }
@@ -117,10 +136,9 @@ int wn_source_other(wn_source *s, int i, wn_image *out, int *id, FILE *log) {
         rc = screen_read_display(s->all[i], buf, 0, NULL, 0);
         gettimeofday(&b, NULL);
         for (y = 0; rc == 0 && y < sz[1]; y++) {
-            const uint8_t *q = (const uint8_t *)p + (size_t)y * stride;
             uint8_t *o = luma + (size_t)y * sz[0];
-            for (x = 0; x < sz[0]; x++, q += 4) {
-                o[x] = (uint8_t)((29 * q[0] + 150 * q[1] + 77 * q[2]) >> 8);
+            grey_row((const uint8_t *)p + (size_t)y * stride, o, sz[0]);
+            for (x = 0; x < sz[0]; x++) {
                 if (o[x] < lo) lo = o[x];
                 if (o[x] > hi) hi = o[x];
             }
