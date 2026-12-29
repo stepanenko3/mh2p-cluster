@@ -1,0 +1,228 @@
+/*
+ * waze_nav - the turn and distance of Waze's card, read off the cockpit's picture, for Audi's box and the head-up
+ * display. Waze sends the car no turns; its card is in the CarPlay map.
+ *
+ *   waze_nav --mode=probe|log|show [options]
+ *     probe  shows nothing: displays, one picture, how long a read takes, what happens to the state file
+ *     log    shows nothing, logs what it would show
+ *     show   writes the turn to the state file while Waze guides
+ *   waze_nav --cleanup [--state=FILE]     takes back a record left behind by a crash
+ *
+ * It only ever writes the state file of the phone's guidance, its log and (probe) one picture.
+ *
+ * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
+ */
+#include "wn_filter.h"
+#include "wn_source.h"
+#include "wn_state.h"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef WN_VERSION
+#define WN_VERSION "dev"
+#endif
+
+static volatile sig_atomic_t g_stop;
+static void on_stop(int s) { (void)s; g_stop = 1; }
+/* A read that hangs: leave; waze_nav.sh takes our record back and starts anew. */
+static void on_alarm(int s) { (void)s; _exit(75); }
+
+static long long now_ms(void) {
+#ifdef CLOCK_MONOTONIC
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) == 0) return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+#endif
+    { struct timeval v; gettimeofday(&v, NULL); return (long long)v.tv_sec * 1000 + v.tv_usec / 1000; }
+}
+
+static FILE *g_log;
+static long g_left = 450000;            /* bytes the log may still grow; waze_nav.sh keeps one older log */
+#define LOG(...) do { if (g_left > 0) { time_t t_ = time(NULL); struct tm *m_ = localtime(&t_); \
+    g_left -= fprintf(g_log, "%02d:%02d:%02d ", m_->tm_hour, m_->tm_min, m_->tm_sec); \
+    g_left -= fprintf(g_log, __VA_ARGS__); fputc('\n', g_log); fflush(g_log); } } while (0)
+
+static int save_picture(const char *path, const wn_image *im) {
+    FILE *f = fopen(path, "wb");
+    int y;
+    if (!f) return -1;
+    fprintf(f, "P5\n%d %d\n255\n", im->w, im->h);
+    for (y = 0; y < im->h; y++) fwrite(im->px + (size_t)y * im->stride, 1, (size_t)im->w, f);
+    return fclose(f);
+}
+
+static int same(const wn_shown *a, const wn_shown *b) {
+    return a->active == b->active && a->turn == b->turn && a->angle == b->angle && a->meters == b->meters && a->id == b->id;
+}
+
+static const char *opt(const char *a, const char *name) {
+    size_t n = strlen(name);
+    return !strncmp(a, name, n) && a[n] == '=' ? a + n + 1 : NULL;
+}
+
+int main(int argc, char **argv) {
+    const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
+    const char *mode = "", *src = "2", *log_path = NULL, *picture = NULL, *v;
+    wn_rect area = { 0, 0, 0, 0 };
+    int cleanup = 0, every = 400, seconds = 0, tick = 10, i, show, probe;
+    wn_source *source = NULL;
+    wn_reader *reader = NULL;
+    wn_filter filter;
+    static wn_state state;
+    wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
+    wn_reading rd, last_rd;
+    long long start, t, next_frame = 0, next_alive = 0, free_since = -1, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
+    long frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0;
+    int alive = 0, mine = 0, pictures = 0, odd_logged = 0, reported = 0;
+    wn_shown put;
+    clock_t cpu0;
+
+    for (i = 1; i < argc; i++) {
+        if ((v = opt(argv[i], "--mode"))) mode = v;
+        else if ((v = opt(argv[i], "--state"))) state_path = v;
+        else if ((v = opt(argv[i], "--session"))) session = v;
+        else if ((v = opt(argv[i], "--video"))) video = v;
+        else if ((v = opt(argv[i], "--source"))) src = v;
+        else if ((v = opt(argv[i], "--log"))) log_path = v;
+        else if ((v = opt(argv[i], "--picture"))) picture = v;
+        else if ((v = opt(argv[i], "--every"))) every = atoi(v);
+        else if ((v = opt(argv[i], "--seconds"))) seconds = atoi(v);
+        else if ((v = opt(argv[i], "--area")) && sscanf(v, "%d,%d,%d,%d", &area.x, &area.y, &area.w, &area.h) == 4) ;
+        else if (!strcmp(argv[i], "--cleanup")) cleanup = 1;
+        else { fprintf(stderr, "waze_nav " WN_VERSION ": unknown option %s\n", argv[i]); return 2; }
+    }
+    wn_state_init(&state, state_path);
+    if (cleanup) {
+        st = wn_state_poll(&state);
+        return (st == WN_ST_OURS || st == WN_ST_MIXED) && wn_state_clear(&state) != 0 ? 1 : 0;
+    }
+    show = !strcmp(mode, "show");
+    probe = !strcmp(mode, "probe");
+    if ((!show && !probe && strcmp(mode, "log")) || every < 100) { fprintf(stderr, "waze_nav " WN_VERSION ": --mode=probe|log|show\n"); return 2; }
+    g_log = log_path ? fopen(log_path, "a") : stderr;
+    if (!g_log) g_log = stderr;
+    else if (log_path && fseek(g_log, 0, SEEK_END) == 0 && ftell(g_log) > 0) g_left -= ftell(g_log);
+    (void)!nice(1);
+    signal(SIGTERM, on_stop); signal(SIGINT, on_stop); signal(SIGHUP, on_stop);
+    signal(SIGALRM, on_alarm);
+    LOG("waze_nav " WN_VERSION ", mode %s", mode);
+    wn_filter_init(&filter, 1000 + (int)(time(NULL) % 20000));
+    memset(&last_rd, 0, sizeof(last_rd));
+    memset(&put, 0, sizeof(put));
+    start = now_ms();
+    next_report = start + 60000;
+    cpu0 = clock();
+
+    while (!g_stop && (!seconds || now_ms() - start < seconds * 1000LL)) {
+        int changed = 0;
+        alarm(20);
+        t = now_ms();
+        if (t >= next_alive) {
+            int a = access(session, F_OK) == 0 && access(video, F_OK) == 0;
+            next_alive = t + 250;
+            if (a != alive) LOG("CarPlay map %s", a ? "on" : "off");
+            alive = a;
+        }
+        st = wn_state_poll(&state);
+        if (st == WN_ST_NONE && prev_st != WN_ST_NONE && access(state_path, F_OK) == 0) { usleep(1000); st = wn_state_poll(&state); }
+        if (st != prev_st && !(prev_st == WN_ST_FREE && st == WN_ST_OURS) && !(prev_st == WN_ST_OURS && st == WN_ST_FREE)) {
+            static const char *names[] = { "none", "busy", "free", "ours", "mixed" };
+            LOG("state file: %s (session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes)",
+                names[st], state.session, state.app, state.supports_rg, state.route_state, state.size);
+        }
+        if (probe && state.changes != last_changes) {
+            LOG("state file changed: session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes",
+                state.session, state.app, state.supports_rg, state.route_state, state.size);
+            last_changes = state.changes;
+        }
+        prev_st = st;
+
+        /* May we show at all? The phone's app must have been one without turns for 3 s. */
+        if (st == WN_ST_FREE || st == WN_ST_OURS) { if (free_since < 0) free_since = t; }
+        else if (st != WN_ST_NONE || !alive) free_since = -1;
+        if (!alive || free_since < 0) {
+            if (filter.now.active) { wn_filter_reset(&filter); changed = 1; }
+            if (st == WN_ST_OURS || st == WN_ST_MIXED) { wn_state_clear(&state); LOG("our turn taken back"); }
+            mine = 0;
+        }
+
+        if (t >= next_frame && alive && (probe || (free_since >= 0 && t - free_since >= 3000))) {
+            wn_image im;
+            next_frame = t + every;
+            if (!source && t >= tries) {
+                tries = t + 30000;
+                source = wn_source_open(src, &area, g_log);
+                if (!source) LOG("no picture source, again in 30 s");
+            }
+            if (source && wn_source_grab(source, &im) == 0) {
+                long long a = now_ms(), b;
+                if (!reader) reader = wn_reader_new(im.w, im.h);
+                if (!reader) { LOG("no memory"); break; }
+                wn_read(reader, &im, &rd);
+                b = now_ms();
+                read_ms += a - t; find_ms += b - a; frames++;
+                if (b - t > slowest) slowest = b - t;
+                if (rd.status == WN_OK) oks++;
+                if (rd.status != last_rd.status || rd.turn != last_rd.turn || rd.meters != last_rd.meters)
+                    LOG("read: %s%s%s, %s, card %d,%d %dx%d%s%s", wn_status_name(rd.status), rd.turn ? " " : "",
+                        rd.turn ? wn_turn_name(rd.turn) : "", rd.text, rd.card.x, rd.card.y, rd.card.w, rd.card.h,
+                        rd.why[0] ? ", " : "", rd.why);
+                if (rd.status == WN_ODD_ICON && last_rd.status != WN_ODD_ICON && odd_logged < 40) {
+                    char art[2048];
+                    wn_icon_text(&im, &rd, art, sizeof(art));
+                    odd_logged++;
+                    LOG("icon not known:\n%s", art);
+                }
+                /* one picture: the first with a card, which takes the place of the one saved without */
+                if (probe && picture && pictures < 2 && (rd.status >= WN_NO_ICON || (!pictures && frames >= 100))) {
+                    pictures = rd.status >= WN_NO_ICON ? 2 : 1;
+                    LOG("picture %dx%d saved: %d", im.w, im.h, save_picture(picture, &im));
+                }
+                last_rd = rd;
+                if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
+                /* after the first pictures: whatever happens in here, those are logged */
+                if (probe && frames >= 20 && !reported++) { alarm(20); wn_source_report(source, g_log); }
+            } else if (source) {
+                memset(&rd, 0, sizeof(rd));
+                if (!fails++) LOG("the display could not be read");
+                if (wn_filter_push(&filter, &rd, t)) changed = 1;
+            }
+        }
+        if (changed) {
+            if (filter.now.active) LOG("%s #%d: %s %d, %ld m", show ? "show" : "would show", filter.now.id,
+                                       wn_turn_name(filter.now.turn), filter.now.angle, filter.now.meters);
+            else LOG("%s nothing", show ? "show" : "would show");
+        }
+
+        if (show && alive && free_since >= 0) {
+            st = wn_state_poll(&state);                 /* again, right before writing */
+            if (filter.now.active && (st == WN_ST_FREE || (st == WN_ST_OURS && (!mine || !same(&put, &filter.now))))) {
+                if (st == WN_ST_FREE && mine) lost++;
+                if (wn_state_show(&state, &filter.now) == 0) { mine = 1; put = filter.now; writes++; }
+            } else if (!filter.now.active && st == WN_ST_OURS) {
+                wn_state_clear(&state);
+                mine = 0;
+            }
+        }
+        if (t >= next_report) {
+            next_report = t + 60000;
+            if (alive) LOG("minute: %ld pictures (%ld with a turn, %ld failed), read %lld ms, find %lld ms, slowest %lld ms, "
+                "%ld records of the phone's, %ld written, %ld written over by the phone, processor %.1f %%",
+                frames, oks, fails, frames ? read_ms / frames : 0, frames ? find_ms / frames : 0, slowest, state.changes, writes, lost,
+                100.0 * (double)(clock() - cpu0) / CLOCKS_PER_SEC / ((double)(t - start) / 1000.0));
+        }
+        usleep((unsigned)tick * 1000);
+    }
+    alarm(0);
+    st = wn_state_poll(&state);
+    if (st == WN_ST_OURS || st == WN_ST_MIXED) wn_state_clear(&state);
+    LOG("waze_nav ends: %ld pictures, %ld with a turn, %ld records of the phone's, %ld written, %ld written over", frames, oks, state.changes, writes, lost);
+    wn_source_close(source);
+    wn_reader_free(reader);
+    wn_state_close(&state);
+    return 0;
+}

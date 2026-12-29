@@ -1,0 +1,24 @@
+#!/bin/sh
+# waze_nav's tests on a computer (macOS or Linux): the filter, the state file and, with a font, the reader.
+#   sh test.sh [FONT.ttf]
+# The reader's part needs python3 with Pillow, numpy and av (PYTHON=... names another python) and draws its own
+# pictures; no picture of a car or a phone is part of this repository.
+set -e
+cd "$(dirname "$0")"
+OUT=${OUT:-$(mktemp -d)}
+PYTHON=${PYTHON:-python3}
+CC=${CC:-cc}
+F="-std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
+SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
+$CC $F $SAN test/unit.c wn_filter.c wn_state.c -o "$OUT/unit" -lpthread
+$CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c source_file.c -o "$OUT/waze_nav" -lm
+$CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
+"$OUT/unit"
+[ -n "$1" ] || { echo "no font named: the reader is not tested"; exit 0; }
+N=${COUNT:-360}
+gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
+FONT=$1
+gen dark "" 11 & gen light --light 12 & gen none --negative 13 & wait
+rc=0
+for d in dark light none; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
+exit $rc

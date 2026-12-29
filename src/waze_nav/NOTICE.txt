@@ -1,0 +1,14 @@
+waze_nav (mh2p-cluster, Update/waze_nav/)
+
+Reads the turn and the distance off Waze's card on the CarPlay cockpit map.
+Copyright (c) 2026 the mh2p-cluster contributors. Licensed under the GNU
+General Public License, version 3 or later (COPYING).
+Source: src/waze_nav/ in https://github.com/CrEaK/mh2p-cluster
+
+wn_glyphs.h holds small pictures of digits and letters drawn from the Inter
+font, Copyright 2020 The Inter Project Authors
+(https://github.com/rsms/inter), licensed under the SIL Open Font License 1.1
+(FONT-OFL.txt).
+
+Waze is a trademark of its owner. This project has no connection with Waze and
+contains none of its pictures or code.

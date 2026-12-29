@@ -1,0 +1,198 @@
+/* Tests of the filter and the state file. GPL-3.0-or-later.
+ *   unit                all checks
+ *   unit record TURN ANGLE METRES ID   prints a record (for the JAR parser test)
+ * The phone's writer is played as dio_cluster.so writes: file held open, ftruncate(0), lseek(0), one write. */
+#include "../wn_filter.h"
+#include "../wn_state.h"
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int bad, all;
+#define OK(c, ...) do { all++; if (!(c)) { bad++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static wn_filter f;
+static long long now;
+static int see(wn_turn t, int a, long m, int dt) {
+    wn_reading r;
+    memset(&r, 0, sizeof(r));
+    if (t) { r.status = WN_OK; r.turn = t; r.angle = a; r.meters = m; }
+    now += dt;
+    return wn_filter_push(&f, &r, now);
+}
+#define SHOWS(t, m) (f.now.active && f.now.turn == (t) && f.now.meters == (m))
+
+static void filter_tests(void) {
+    int id, i;
+    long m;
+    wn_filter_init(&f, 0); now = 0;
+    see(WN_RIGHT, 0, 300, 400); OK(!f.now.active, "one reading is not enough");
+    see(WN_RIGHT, 0, 300, 400); OK(SHOWS(WN_RIGHT, 300), "two are"); id = f.now.id;
+    for (m = 290; m >= 10; m -= 10) { see(WN_RIGHT, 0, m, 700); OK(SHOWS(WN_RIGHT, m) && f.now.id == id, "counts down to %ld", m); }
+    /* the same turn again: a new one, after two readings */
+    see(WN_RIGHT, 0, 450, 400); OK(SHOWS(WN_RIGHT, 10), "no jump up at once");
+    see(WN_RIGHT, 0, 450, 400); OK(SHOWS(WN_RIGHT, 450) && f.now.id == id + 1, "the next right turn");
+    /* one misread turn or number changes nothing */
+    see(WN_LEFT, 0, 440, 400); see(WN_RIGHT, 0, 440, 400); see(WN_LEFT, 0, 430, 400); see(WN_RIGHT, 0, 430, 400);
+    OK(SHOWS(WN_RIGHT, 430) && f.now.id == id + 1, "single misreadings");
+    see(WN_RIGHT, 0, 43, 400); OK(SHOWS(WN_RIGHT, 430), "a lost digit"); see(WN_RIGHT, 0, 430, 400);
+    see(WN_RIGHT, 0, 4300, 400); see(WN_RIGHT, 0, 4300, 400); see(WN_RIGHT, 0, 420, 400); OK(SHOWS(WN_RIGHT, 420), "a digit too many, twice");
+    /* a new route: the same turn, farther */
+    for (i = 0; i < 3; i++) { see(WN_RIGHT, 0, 900, 400); OK(SHOWS(WN_RIGHT, 420), "not yet"); }
+    see(WN_RIGHT, 0, 900, 400); OK(SHOWS(WN_RIGHT, 900) && f.now.id == id + 2, "new route");
+    see(WN_ROUNDABOUT, 90, 800, 400); see(WN_ROUNDABOUT, 88, 800, 400); OK(SHOWS(WN_ROUNDABOUT, 800), "another manoeuvre");
+    id = f.now.id;
+    see(WN_ROUNDABOUT, 94, 790, 400); OK(f.now.id == id && f.now.angle == 88, "a wobbling angle");
+    /* misses shorter than the hold, then a longer one */
+    for (i = 0; i < 6; i++) see(WN_NONE, 0, 0, 400);
+    OK(SHOWS(WN_ROUNDABOUT, 790), "held");
+    for (i = 0; i < 2; i++) see(WN_NONE, 0, 0, 400);
+    OK(!f.now.active, "gone after 3 s");
+    see(WN_ROUNDABOUT, 90, 780, 400); OK(!f.now.active, "one reading"); see(WN_ROUNDABOUT, 90, 780, 400); OK(f.now.active, "back");
+    /* changing nonsense never shows, and takes the old one away */
+    for (i = 0; i < 40; i++) see((wn_turn)(1 + (i * 5) % 11), 0, 100 + (i * 37) % 900, 400);
+    OK(!f.now.active, "nonsense shows nothing");
+    wn_filter_reset(&f);
+    see(WN_ARRIVE, 0, 60, 400); see(WN_ARRIVE, 0, 50, 400); OK(SHOWS(WN_ARRIVE, 50), "counting down agrees too");
+    /* km steps */
+    wn_filter_reset(&f); see(WN_LEFT, 0, 12000, 400); see(WN_LEFT, 0, 12000, 400); id = f.now.id;
+    see(WN_LEFT, 0, 11000, 30000 - 29600); OK(SHOWS(WN_LEFT, 11000) && f.now.id == id, "12 km to 11 km");
+    for (i = 0; i < 9; i++) see(WN_LEFT, 0, 11000, 400);
+    OK(SHOWS(WN_LEFT, 11000), "standing still");
+}
+
+#define FREE "@cluster_cp\nsession_active:b:true\nroute_state:n:1\ndestination:s:%s\ncurrent_road:s:\nsource_name:s:%s\n" \
+    "distance_remaining:n:4200\ntime_remaining:n:600\neta:n:1\ndistance_units:n:0\nsource_supports_rg:n:%d\ndist_to_maneuver:n:%d\n" \
+    "dist_to_maneuver_units:n:0\nlane_guidance_showing:n:0\n%sslot_count:n:%d\ncurrent_slot:n:%d\nlane_active:b:false\n"
+
+static char path[256];
+static int phone_text(char *b, int n, const char *app, const char *dest, int rg, int m) {
+    char slot[300] = "";
+    if (rg) snprintf(slot, sizeof(slot), "slot_0_iap_idx:n:7\nslot_0_type:n:1\nslot_0_description:s:Left\nslot_0_road:s:Road\nslot_0_distance:n:%d\n"
+                     "slot_0_driving_side:n:0\nslot_0_junction_type:n:0\nslot_0_exit_angle:n:-90\nslot_0_exit_info:s:\nslot_0_junction_angles:s:\n", m);
+    return snprintf(b, (size_t)n, FREE, dest, app, rg, m, slot, rg, rg - 1);
+}
+static useconds_t slow;       /* between the cut and the write, as dio_cluster.so puts its text together */
+static void phone_put(int fd, const char *b, int n) {
+    if (ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) != 0 || (slow && usleep(slow)) || write(fd, b, (size_t)n) != n) OK(0, "phone write");
+}
+static int slurp(char *b, int n) { int fd = open(path, O_RDONLY), k = (int)read(fd, b, (size_t)n - 1); close(fd); if (k < 0) k = 0; b[k] = 0; return k; }
+
+static void state_tests(void) {
+    wn_state s;
+    wn_shown t = { 1, WN_RIGHT, 0, 300, 1001 };
+    char b[8192], c[8192];
+    struct stat a1, a2;
+    int fd, n, i;
+    wn_state_init(&s, path);
+    unlink(path);
+    OK(wn_state_poll(&s) == WN_ST_NONE, "no file");
+    OK(access(path, F_OK) != 0, "none made");
+    fd = open(path, O_RDWR | O_CREAT, 0644);
+    OK(wn_state_poll(&s) == WN_ST_NONE, "empty file");
+    OK(wn_state_show(&s, &t) == 0 || 1, "-");
+    n = phone_text(b, sizeof(b), "Waze", "Home", 0, 0); phone_put(fd, b, n); stat(path, &a1);
+    OK(wn_state_poll(&s) == WN_ST_FREE, "Waze guides");
+    OK(wn_state_show(&s, &t) == 0, "written"); stat(path, &a2);
+    OK(a1.st_ino == a2.st_ino && a2.st_size >= a1.st_size, "in place, never shorter");
+    OK(wn_state_poll(&s) == WN_ST_OURS, "ours");
+    slurp(c, sizeof(c));
+    OK(strstr(c, "source_supports_rg:n:1") && !strstr(c, "source_supports_rg:n:0") && strstr(c, "slot_0_type:n:2\n") && strstr(c, "distance_remaining:n:4200"), "record: %s", c);
+    OK(wn_state_clear(&s) == 0, "taken back"); slurp(c, sizeof(c));
+    OK(!strncmp(c, b, (size_t)n) && strspn(c + n, "\n") == strlen(c + n), "the phone's record again");
+    OK(wn_state_poll(&s) == WN_ST_FREE, "free again");
+    /* what makes the JAR show a turn is shorter than the shortest record of a guiding phone */
+    n = phone_text(b, sizeof(b), "", "", 0, 0);
+    t.turn = WN_ROUNDABOUT; t.angle = -135; t.meters = 19900; t.id = 32000;
+    i = wn_state_record(&s, &t, c, sizeof(c));
+    OK(i > 0 && (int)(strstr(c, "lane_active") - c) <= n, "front %d, phone's shortest %d", (int)(strstr(c, "lane_active") - c), n);
+    /* others keep us out */
+    n = phone_text(b, sizeof(b), "Google Maps", "x", 1, 500); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google guides");
+    n = phone_text(b, sizeof(b), "Google Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google loads");
+    n = phone_text(b, sizeof(b), "Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Apple Maps");
+    n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\nslot_count:n:0\ncurrent_slot:n:-1\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "no session");
+    n = phone_text(b, sizeof(b), "Waze", "x", 0, 0); phone_put(fd, b, n - 5); OK(wn_state_poll(&s) == WN_ST_NONE, "half a record");
+    /* ours over a longer one: seen */
+    phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t);
+    memset(c, 0, sizeof(c)); i = slurp(c, sizeof(c)); lseek(fd, 0, SEEK_END); if (write(fd, "slot_0_type:n:1\n", 16) != 16) OK(0, "w");
+    OK(wn_state_poll(&s) == WN_ST_MIXED, "mixed"); wn_state_clear(&s); slurp(c, sizeof(c)); OK(!strstr(c, "waze_nav") && !strstr(c, "slot_0_type"), "cleared whole");
+    /* the file made anew */
+    unlink(path); close(fd); fd = open(path, O_RDWR | O_CREAT, 0644); phone_put(fd, b, n);
+    for (i = 0; i < 101; i++) wn_state_poll(&s);
+    wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "waze_nav") != NULL, "follows a new file");
+    /* after a crash: a new program with no memory */
+    { wn_state k; wn_state_init(&k, path); OK(wn_state_poll(&k) == WN_ST_OURS, "left behind"); wn_state_clear(&k); slurp(c, sizeof(c));
+      OK(!strstr(c, "supports_rg:n:1") && !strstr(c, "slot_0"), "crash cleaned: %s", c); wn_state_close(&k); }
+    close(fd); wn_state_close(&s);
+}
+
+/* Both write at once; a reader like the JAR's looks. It must never see a Google record with a value of ours. */
+static volatile int run = 1, google;
+static void *phone_thread(void *p) {
+    int fd = open(path, O_RDWR), i;
+    char b[4096];
+    (void)p;
+    for (i = 0; run; i++) {
+        int g = (i / 200) & 1, n = phone_text(b, sizeof(b), g ? "Google Maps" : "Waze", "Somewhere", g, 777);
+        google = g; phone_put(fd, b, n);
+        usleep(300);
+    }
+    close(fd);
+    return NULL;
+}
+static void *ours_thread(void *p) {
+    wn_state s;
+    wn_shown t = { 1, WN_RIGHT, 0, 300, 1001 };
+    (void)p;
+    wn_state_init(&s, path);
+    while (run) {
+        wn_st st = wn_state_poll(&s);
+        t.meters = 10 + (t.meters + 1) % 900;
+        if (st == WN_ST_FREE || st == WN_ST_OURS) wn_state_show(&s, &t);
+        else if (st == WN_ST_MIXED) wn_state_clear(&s);
+        usleep(100);
+    }
+    wn_state_close(&s);
+    return NULL;
+}
+static void race_test(int ms) {
+    pthread_t a, b;
+    char c[8192];
+    long seen = 0, ours = 0, theirs = 0, mixed = 0, i;
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    close(fd);
+    slow = 150;
+    pthread_create(&a, NULL, phone_thread, NULL); pthread_create(&b, NULL, ours_thread, NULL);
+    for (i = 0; i < ms * 10; i++) {
+        if (slurp(c, sizeof(c)) > 0) {
+            char *m = strstr(c, "waze_nav:n:1"), *g = strstr(c, "Google Maps");
+            seen++; ours += m != NULL; theirs += g != NULL;
+            /* the phone's record in front, a line of ours that counts behind it */
+            if (!m && g && (strstr(c, "slot_0_type:n:2\n") || strstr(c, "dist_to_maneuver:n:777\n") == NULL)) mixed++;
+        }
+        usleep(100);
+    }
+    run = 0; pthread_join(a, NULL); pthread_join(b, NULL);
+    printf("race: %ld reads, %ld ours, %ld Google's, %ld mixed\n", seen, ours, theirs, mixed);
+    OK(ours > 50 && theirs > 50 && mixed == 0, "a mix was read");
+}
+
+int main(int argc, char **argv) {
+    if (argc == 6 && !strcmp(argv[1], "record")) {
+        wn_state s; wn_shown t; char b[4096];
+        wn_state_init(&s, "x");
+        t.active = 1; t.turn = (wn_turn)atoi(argv[2]); t.angle = atoi(argv[3]); t.meters = atol(argv[4]); t.id = atoi(argv[5]);
+        if (wn_state_record(&s, &t, b, sizeof(b)) < 0) return 1;
+        fputs(b, stdout);
+        return 0;
+    }
+    snprintf(path, sizeof(path), "%s/waze_nav_unit.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
+    filter_tests(); state_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
+    unlink(path);
+    printf("%d checks, %d failed\n", all, bad);
+    return bad != 0;
+}

@@ -1,0 +1,16 @@
+/* wn_source - where the pictures come from: the cockpit's display on the MH2p (source_screen.c), picture files
+ * on a computer (source_file.c). Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later. */
+#ifndef WN_SOURCE_H
+#define WN_SOURCE_H
+#include <stdio.h>
+#include "wn_reader.h"
+
+typedef struct wn_source wn_source;
+/* what: source_file: a folder; source_screen: the display's id. area: the part to read (w 0: all of it). */
+wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log);
+/* The picture now; 0 when there is one. It stays valid until the next call. */
+int wn_source_grab(wn_source *s, wn_image *out);
+void wn_source_close(wn_source *s);
+/* Writes what is known about displays and windows to the log (waze_turns=probe). */
+void wn_source_report(wn_source *s, FILE *log);
+#endif

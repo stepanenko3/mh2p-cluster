@@ -328,6 +328,13 @@ slay -f maneuver_render 2>/dev/null
 [[ -f "$CLUSTER_DIR/maneuver_render" ]] && backup_and_remove "$CLUSTER_DIR/maneuver_render"
 [[ -f "$CLUSTER_DIR/flag_atlas.rgba" ]] && backup_and_remove "$CLUSTER_DIR/flag_atlas.rgba"
 [[ -f "$CLUSTER_DIR/turn_anim.sh" ]] && backup_and_remove "$CLUSTER_DIR/turn_anim.sh"
+# Waze's turn (waze_turns): the marker first as well.
+[[ -f "$CLUSTER_DIR/waze_turns" ]] && rm -f "$CLUSTER_DIR/waze_turns" && print "remove:            $CLUSTER_DIR/waze_turns" && note "remove $CLUSTER_DIR/waze_turns"
+if [[ -f "$CLUSTER_DIR/waze_nav" ]]; then
+    slay -f waze_nav 2>/dev/null
+    backup_and_remove "$CLUSTER_DIR/waze_nav"
+fi
+[[ -f "$CLUSTER_DIR/waze_nav.sh" ]] && backup_and_remove "$CLUSTER_DIR/waze_nav.sh"
 # The navigation hook (nav_box.txt): the dependency comes out of the
 # navigation's libwatchdog.so first, then dog.so goes (navhook/navhook.sh).
 if [[ -f "$MOD_PATH/navhook/navhook.sh" ]]; then

@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
+
+    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative]
+
+Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
+Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
+"""
+import argparse, math, os, random
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+SS = 4                      # drawn larger, then shrunk
+W, H = 960, 440             # the part of the 1920x720 picture around the card
+
+
+def arc(cx, cy, r, a0, a1, n=24):
+    """angles in degrees, 0 up, clockwise"""
+    return [(cx + r * math.sin(math.radians(a0 + (a1 - a0) * i / n)),
+             cy - r * math.cos(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+
+def turn_shape(name, angle=0):
+    """(way, dim ways): points in a box of about 1 x 1, y down; the way ends at the head's base."""
+    m = -1 if "left" in name else 1
+    f = lambda pts: [(m * x, y) for x, y in pts]
+    if name == "straight":
+        return [(0, 1), (0, .28)], []
+    if name.startswith("slight"):
+        return f([(-.2, 1), (-.2, .62)] + [(-.17, .54), (.12, .25)]), []
+    if name.startswith("keep"):
+        # a fork; its way out points about 50 degrees aside (as waze-hud's author read it off a car)
+        return f([(-.2, 1), (-.2, .62), (-.16, .52), (.12, .3)]), [f([(-.2, .62), (-.2, .1)])]
+    if name in ("left", "right"):
+        return f([(-.4, 1)] + arc(.02, .62, .42, -90, 0) + [(.16, .2)]), []
+    if name.startswith("sharp"):
+        return f([(-.35, 1), (-.35, .3)] + arc(-.17, .25, .18, -90, 40, 10) + [(.22, .52)]), []
+    if name.startswith("uturn"):
+        return f([(-.3, 1), (-.3, .32)] + arc(0, .32, .3, -90, 90) + [(.3, .5)]), []
+    if name == "roundabout":
+        c, r = (0, .42), .26
+        # right-hand traffic: in at the bottom (180), counter-clockwise to the exit
+        end = angle if angle < 180 else angle - 360
+        way = [(0, 1), (0, c[1] + r)] + arc(c[0], c[1], r, 180, end if end < 180 else end, 40)
+        out = [(c[0] + k * math.sin(math.radians(angle)), c[1] - k * math.cos(math.radians(angle))) for k in (r, r + .1)]
+        ring = arc(c[0], c[1], r, 0, 360, 60)
+        return way + out, [ring]
+    raise ValueError(name)
+
+
+def draw_line(d, pts, w, fill):
+    d.line(pts, fill=fill, width=int(w), joint="curve")
+    for x, y in (pts[0], pts[-1]):
+        d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=fill)
+
+
+def draw_turn(im, name, angle, x, y, size, ink, dim, rnd):
+    d = ImageDraw.Draw(im)
+    way, dims = turn_shape(name, angle)
+    w = size * rnd.uniform(.115, .14)
+    P = lambda pts: [(x + px * size, y + (py - .5) * size) for px, py in pts]
+    for q in dims:
+        draw_line(d, P(q), w, dim)
+    way = P(way)
+    draw_line(d, way, w, ink)
+    (x0, y0), (x1, y1) = way[-2], way[-1]
+    k = math.hypot(x1 - x0, y1 - y0)
+    ux, uy = (x1 - x0) / k, (y1 - y0) / k
+    hw, hl = size * rnd.uniform(.17, .2), size * rnd.uniform(.24, .28)
+    tri = [(x1 - uy * hw, y1 + ux * hw), (x1 + uy * hw, y1 - ux * hw), (x1 + ux * hl, y1 + uy * hl)]
+    d.polygon(tri, fill=ink)
+    draw_line(d, tri + tri[:1], w * .3, ink)
+
+
+def draw_map(rnd, day):
+    land, water, park, road = ((238, 205, 215, 255) if day else (33, 72, 95, 105))
+    im = Image.new("L", (W, H), land + rnd.randint(-8, 8))
+    d = ImageDraw.Draw(im)
+    for _ in range(rnd.randint(2, 5)):
+        cx, cy, r = rnd.randint(0, W), rnd.randint(0, H), rnd.randint(60, 260)
+        d.polygon([(cx + r * rnd.uniform(.5, 1.3) * math.cos(a), cy + r * rnd.uniform(.4, 1) * math.sin(a))
+                   for a in np.linspace(0, 6.28, rnd.randint(5, 11))], fill=rnd.choice((water, park)))
+    for _ in range(rnd.randint(5, 14)):
+        a = [(rnd.randint(-50, W + 50), rnd.randint(-50, H + 50)) for _ in range(rnd.randint(2, 4))]
+        d.line(a, fill=road, width=rnd.randint(3, 13), joint="curve")
+    d.line([(rnd.randint(0, W), H), (rnd.randint(0, W), rnd.randint(0, H)), (rnd.randint(0, W), 0)], fill=170, width=14, joint="curve")
+    return im
+
+
+def fonts(path, weight, size):
+    f = ImageFont.truetype(path, size)
+    try:
+        f.set_variation_by_axes([weight if b"eight" in a["name"] else min(a["maximum"], max(a["minimum"], size / SS))
+                                 if b"ptical" in a["name"] else a["default"] for a in f.get_variation_axes()])
+    except OSError:
+        pass
+    return f
+
+
+def distance(rnd):
+    k = rnd.random()
+    if k < .55:
+        m = rnd.choice([10 * rnd.randint(1, 30), 50 * rnd.randint(1, 19)])
+        return "%d" % m, "m", m
+    if k < .85:
+        v = rnd.randint(10, 99)
+        return "%d%s%d" % (v // 10, rnd.choice(".,"), v % 10), "km", v * 100
+    v = rnd.randint(2, 20)
+    return "%d" % v, "km", v * 1000
+
+
+def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None):
+    """Pastes a card; returns the picture."""
+    s = scale or rnd.uniform(.8, 1.25)
+    small = rnd.random() < .5
+    cw, ch = int(440 * s), int(108 * s)
+    bg, ink, dim = (255, 12, 165) if day_card else (0, 255, 95)
+    big = Image.new("L", (cw * SS, ch * SS), bg)
+    f = fonts(font, rnd.choice((600, 700)), int(46 * s * SS))
+    tx, base = int((190 if small else 170) * s * SS), int(70 * s * SS)
+    d = ImageDraw.Draw(big)
+    if num:
+        text = num + rnd.choice((" ", "\u2009", "\u00a0")) + unit
+        d.text((tx, base), text, font=f, fill=ink, anchor="ls")
+        if extra:
+            d.text((tx + f.getlength(text) + 12 * s * SS, base), extra, font=f, fill=ink, anchor="ls")
+    if name:
+        draw_turn(big, name, angle, 100 * s * SS, ch * SS * .5, 66 * s * SS, ink, dim, rnd)
+    mask = Image.new("L", big.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big.width - 1, big.height - 1), int(rnd.uniform(.36, .49) * ch * SS), fill=255)
+    x, y = rnd.randint(10, W - cw - 10), rnd.randint(8, H - ch - 10)
+    # half a pixel off the grid, as a scaled picture is
+    shift = Image.new("L", ((cw + 1) * SS, (ch + 1) * SS), bg)
+    smask = Image.new("L", shift.size, 0)
+    o = (rnd.randint(0, SS - 1), rnd.randint(0, SS - 1))
+    shift.paste(big, o); smask.paste(mask, o)
+    im.info['card'] = (x, y, cw, ch, int(1000 * s), tx // SS)
+    im.paste(shift.resize((cw + 1, ch + 1), Image.BOX), (x, y), smask.resize((cw + 1, ch + 1), Image.BOX))
+    return im
+
+
+def h264(frames, crf):
+    import av, io
+    buf = io.BytesIO()
+    c = av.open(buf, "w", format="h264")
+    st = c.add_stream("libx264", rate=15)
+    st.width, st.height, st.pix_fmt = W, H, "yuv420p"
+    st.options = {"crf": str(crf), "preset": "veryfast", "g": "30"}
+    for a in frames:
+        # the phone sends 16..235; the unit shows it stretched to 0..255 again
+        y = np.vstack([np.round(16 + a.astype(float) * 219 / 255).astype(np.uint8), np.full((H // 2, W), 128, np.uint8)])
+        c.mux(st.encode(av.VideoFrame.from_ndarray(y, format="yuv420p")))
+    c.mux(st.encode())
+    c.close()
+    buf.seek(0)
+    return [np.clip(np.round((f.to_ndarray()[:H, :W].astype(float) - 16) * 255 / 219), 0, 255).astype(np.uint8)
+            for f in av.open(buf, format="h264").decode(video=0)]
+
+
+NAMES = ["straight", "keep_left", "keep_right", "slight_left", "left", "sharp_left", "slight_right", "right",
+         "sharp_right", "uturn_left", "uturn_right", "roundabout"]
+
+
+def negative(rnd, font, i):
+    day = rnd.random() < .5
+    im = draw_map(rnd, day)
+    kind = ("map", "black", "arrival", "call", "text only", "arrow only", "green card", "square", "noise", "speed",
+            "media", "minutes")[i % 12]
+    if kind == "black":
+        im = Image.new("L", (W, H), 0)
+    elif kind == "arrival":
+        card(im, rnd, font, day, None, 0, "7:08", "arrival")
+    elif kind == "minutes":
+        card(im, rnd, font, day, rnd.choice(NAMES), 90, "39", "min", extra="11 km")
+    elif kind == "call":
+        card(im, rnd, font, False, None, 0, "Anna", "mobile")
+    elif kind == "text only":
+        card(im, rnd, font, day, None, 0, "300", "m")
+    elif kind == "arrow only":
+        card(im, rnd, font, day, rnd.choice(NAMES), 90, "", "")
+    elif kind == "green card":          # Google's: no black, no white
+        a = np.array(card(Image.new("L", (W, H), 0), rnd, font, False, rnd.choice(NAMES), 90, "300", "m")).astype(int)
+        im = Image.fromarray(np.clip(np.maximum(a, 78), 0, 255).astype(np.uint8))
+    elif kind == "square":
+        ImageDraw.Draw(im).rectangle((200, 100, 640, 208), fill=0)
+        ImageDraw.Draw(im).text((370, 170), "300 m", font=fonts(font, 600, 46), fill=255, anchor="ls")
+        draw_turn(im, "right", 0, 300, 154, 66, 255, 95, rnd)
+    elif kind == "noise":
+        im = Image.fromarray(np.random.default_rng(i).integers(0, 256, (H, W), dtype=np.uint8))
+    elif kind == "speed":
+        card(im, rnd, font, False, None, 0, str(rnd.randint(1, 180)), "km/h")
+    elif kind == "media":
+        card(im, rnd, font, False, "right", 0, "Track 5", "m", extra="live")
+    return im, kind
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("out"); p.add_argument("font")
+    p.add_argument("--count", type=int, default=240); p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--light", action="store_true", help="white cards on a day map")
+    p.add_argument("--h264", action="store_true"); p.add_argument("--negative", action="store_true")
+    a = p.parse_args()
+    rnd = random.Random(a.seed)
+    os.makedirs(a.out, exist_ok=True)
+    frames, truth = [], []
+    for i in range(a.count):
+        if a.negative:
+            im, kind = negative(rnd, a.font, i)
+            truth.append("none|0|0|" + kind)
+        else:
+            day = a.light or rnd.random() < .5
+            name = NAMES[i % len(NAMES)]
+            angle = rnd.choice((-135, -90, -45, 0, 45, 90, 135)) if name == "roundabout" else 0
+            num, unit, m = distance(rnd)
+            cyr = rnd.random() < .25
+            im = card(draw_map(rnd, day), rnd, a.font, a.light, name, angle, num,
+                      {"m": "м", "km": "км"}[unit] if cyr else unit)
+            truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, ",".join(map(str, im.info["card"]))))
+        frames.append(np.array(im))
+    if a.h264:
+        for k in range(0, len(frames), 12):
+            frames[k:k + 12] = h264(frames[k:k + 12], rnd.choice((20, 24, 28)))
+    with open(os.path.join(a.out, "truth.txt"), "w") as t:
+        for i, (f, tr) in enumerate(zip(frames, truth)):
+            n = "f%04d.pgm" % i
+            with open(os.path.join(a.out, n), "wb") as o:
+                o.write(b"P5\n%d %d\n255\n" % (W, H)); o.write(f.tobytes())
+            t.write(n + "|" + tr + "\n")
+
+
+main()

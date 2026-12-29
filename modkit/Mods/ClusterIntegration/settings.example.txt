@@ -71,6 +71,18 @@
 #   a number from 20 to 5000 = from that many metres
 #turn_animation=1
 
+# Waze's turn in the box and on the head-up display, trial, off by default
+# (needs the CarPlay map and turn_box or hud_navigation). Waze gives the car no
+# turns, so they are read off its turn card on the cockpit map: only while that
+# map with the card is in the cockpit. What cannot be read for certain is not
+# shown. Google Maps, Apple Maps and Audi's navigation come first.
+#   1 = on
+#   0 = off (default)
+#   log = shows nothing, writes what it would show to Logs/waze_nav.log
+#   probe = like log, with measurements and one picture of the cockpit in Logs/
+#           (the picture shows where you are: think before you post it)
+#waze_turns=1
+
 # Box, head-up display and flag put a small hook into Audi's navigation
 # program. With all three lines at 0 the hook is taken out again and the
 # navigation program is the car's own file, byte for byte.

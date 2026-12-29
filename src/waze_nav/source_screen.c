@@ -1,0 +1,167 @@
+/*
+ * source_screen - the cockpit's picture on the MH2p, read with screen_read_display() from a display manager context:
+ * the way maneuver_render's box output already looks at display 2 on the car. Read only: no window, no buffer posted.
+ *
+ * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
+ */
+#include "wn_source.h"
+#include "../maneuver_render/mh2p/screen_min.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+
+struct wn_source {
+    screen_context_t ctx;
+    screen_display_t disp, *all;
+    int n;
+    screen_pixmap_t pix;
+    screen_buffer_t buf;
+    const uint8_t *ptr;
+    int stride, w, h;
+    wn_rect area;
+    uint8_t *luma;
+};
+
+void wn_source_close(wn_source *s) {
+    if (!s) return;
+    if (s->pix) screen_destroy_pixmap(s->pix);
+    if (s->ctx) screen_destroy_context(s->ctx);
+    free(s->all); free(s->luma); free(s);
+}
+
+wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log) {
+    int want = atoi(what), i, size[2] = { 0, 0 }, fmt = SCREEN_FORMAT_RGBA8888, usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE;
+    void *p = NULL;
+    wn_source *s = (wn_source *)calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    if (screen_create_context(&s->ctx, SCREEN_DISPLAY_MANAGER_CONTEXT) != 0) {
+        fprintf(log, "screen: no display manager context, errno %d\n", errno);
+        s->ctx = NULL;
+        goto bad;
+    }
+    if (screen_get_context_property_iv(s->ctx, SCREEN_PROPERTY_DISPLAY_COUNT, &s->n) != 0 || s->n <= 0
+        || !(s->all = (screen_display_t *)calloc((size_t)s->n, sizeof(*s->all)))
+        || screen_get_context_property_pv(s->ctx, SCREEN_PROPERTY_DISPLAYS, (void **)s->all) != 0) {
+        fprintf(log, "screen: no displays, errno %d\n", errno);
+        goto bad;
+    }
+    for (i = 0; i < s->n; i++) {
+        int id = -1, sz[2] = { 0, 0 };
+        screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_ID, &id);
+        screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_SIZE, sz);
+        fprintf(log, "screen: display %d: %dx%d\n", id, sz[0], sz[1]);
+        if (id == want) { s->disp = s->all[i]; size[0] = sz[0]; size[1] = sz[1]; }
+    }
+    if (!s->disp || size[0] < 64 || size[1] < 64 || size[0] > 4096 || size[1] > 4096) {
+        fprintf(log, "screen: no display %d\n", want);
+        goto bad;
+    }
+    s->w = size[0]; s->h = size[1];
+    s->area.w = s->w; s->area.h = s->h;
+    if (area && area->w > 0 && area->x >= 0 && area->y >= 0 && area->x + area->w <= s->w && area->y + area->h <= s->h) s->area = *area;
+    if (screen_create_pixmap(&s->pix, s->ctx) != 0) { s->pix = NULL; goto bad; }
+    screen_set_pixmap_property_iv(s->pix, SCREEN_PROPERTY_FORMAT, &fmt);
+    screen_set_pixmap_property_iv(s->pix, SCREEN_PROPERTY_USAGE, &usage);
+    screen_set_pixmap_property_iv(s->pix, SCREEN_PROPERTY_BUFFER_SIZE, size);
+    if (screen_create_pixmap_buffer(s->pix) != 0
+        || screen_get_pixmap_property_pv(s->pix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&s->buf) != 0
+        || screen_get_buffer_property_pv(s->buf, SCREEN_PROPERTY_POINTER, &p) != 0 || !p
+        || screen_get_buffer_property_iv(s->buf, SCREEN_PROPERTY_STRIDE, &s->stride) != 0 || s->stride < s->w * 4
+        || !(s->luma = (uint8_t *)malloc((size_t)s->area.w * s->area.h))) {
+        fprintf(log, "screen: no buffer of %dx%d, errno %d\n", size[0], size[1], errno);
+        goto bad;
+    }
+    s->ptr = (const uint8_t *)p;
+    return s;
+bad:
+    wn_source_close(s);
+    return NULL;
+}
+
+int wn_source_grab(wn_source *s, wn_image *out) {
+    int x, y;
+    if (screen_read_display(s->disp, s->buf, 0, NULL, 0) != 0) return -1;
+    for (y = 0; y < s->area.h; y++) {
+        const uint8_t *p = s->ptr + (size_t)(s->area.y + y) * s->stride + s->area.x * 4;
+        uint8_t *o = s->luma + (size_t)y * s->area.w;
+        for (x = 0; x < s->area.w; x++, p += 4) o[x] = (uint8_t)((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8);    /* B G R */
+    }
+    out->px = s->luma; out->w = s->area.w; out->h = s->area.h; out->stride = s->area.w;
+    return 0;
+}
+
+/* Can the other displays be read as well, and is there a picture on them? Numbers only, no picture is kept. */
+static void report_displays(wn_source *s, FILE *log) {
+    int i;
+    for (i = 0; i < s->n; i++) {
+        int id = -1, sz[2] = { 0, 0 }, fmt = SCREEN_FORMAT_RGBA8888, usage = SCREEN_USAGE_READ | SCREEN_USAGE_WRITE, stride = 0, rc, x, y;
+        screen_pixmap_t pix = NULL;
+        screen_buffer_t buf = NULL;
+        void *p = NULL;
+        struct timeval a, b;
+        screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_ID, &id);
+        screen_get_display_property_iv(s->all[i], SCREEN_PROPERTY_SIZE, sz);
+        if (sz[0] < 64 || sz[1] < 64 || sz[0] > 4096 || sz[1] > 4096 || screen_create_pixmap(&pix, s->ctx) != 0) continue;
+        screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_FORMAT, &fmt);
+        screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_USAGE, &usage);
+        screen_set_pixmap_property_iv(pix, SCREEN_PROPERTY_BUFFER_SIZE, sz);
+        if (screen_create_pixmap_buffer(pix) == 0
+            && screen_get_pixmap_property_pv(pix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&buf) == 0
+            && screen_get_buffer_property_pv(buf, SCREEN_PROPERTY_POINTER, &p) == 0 && p
+            && screen_get_buffer_property_iv(buf, SCREEN_PROPERTY_STRIDE, &stride) == 0 && stride >= sz[0] * 4) {
+            long sum = 0, n = 0;
+            int lo = 255, hi = 0;
+            gettimeofday(&a, NULL);
+            rc = screen_read_display(s->all[i], buf, 0, NULL, 0);
+            gettimeofday(&b, NULL);
+            for (y = 0; rc == 0 && y < sz[1]; y += 8) for (x = 0; x < sz[0]; x += 8) {
+                int g = ((const uint8_t *)p)[(size_t)y * stride + x * 4 + 1];
+                sum += g; n++;
+                if (g < lo) lo = g;
+                if (g > hi) hi = g;
+            }
+            fprintf(log, "screen: display %d read: %d, %ld ms, green %d to %d, mean %ld\n", id, rc,
+                    (long)(b.tv_sec - a.tv_sec) * 1000 + (long)(b.tv_usec - a.tv_usec) / 1000, n ? lo : 0, hi, n ? sum / n : 0);
+        } else fprintf(log, "screen: display %d: no buffer, errno %d\n", id, errno);
+        screen_destroy_pixmap(pix);
+        fflush(log);
+    }
+}
+
+/* The windows the display manager hears of in five seconds, then the displays. */
+void wn_source_report(wn_source *s, FILE *log) {
+    screen_window_t seen[48];
+    screen_event_t ev = NULL;
+    int n = 0, i, rounds;
+    if (screen_create_event(&ev) != 0) return;
+    for (rounds = 0; rounds < 500; rounds++) {
+        int type = SCREEN_EVENT_NONE;
+        screen_window_t w = NULL;
+        if (screen_get_event(s->ctx, ev, 10000000ULL) != 0) break;
+        screen_get_event_property_iv(ev, SCREEN_PROPERTY_TYPE, &type);
+        if (type == SCREEN_EVENT_NONE || type == SCREEN_EVENT_CLOSE) continue;
+        if (screen_get_event_property_pv(ev, SCREEN_PROPERTY_WINDOW, (void **)&w) != 0 || !w) continue;
+        for (i = 0; i < n && seen[i] != w; i++) ;
+        if (i == n && n < 48) {
+            char id[64] = "";
+            int sz[2] = { 0, 0 }, pos[2] = { 0, 0 }, z = 0, vis = -1, pid = -1, did = -1;
+            screen_display_t d = NULL;
+            seen[n++] = w;
+            screen_get_window_property_cv(w, SCREEN_PROPERTY_ID_STRING, sizeof(id) - 1, id);
+            screen_get_window_property_iv(w, SCREEN_PROPERTY_SIZE, sz);
+            screen_get_window_property_iv(w, SCREEN_PROPERTY_POSITION, pos);
+            screen_get_window_property_iv(w, SCREEN_PROPERTY_ZORDER, &z);
+            screen_get_window_property_iv(w, SCREEN_PROPERTY_VISIBLE, &vis);
+            screen_get_window_property_iv(w, SCREEN_PROPERTY_OWNER_PID, &pid);
+            if (screen_get_window_property_pv(w, SCREEN_PROPERTY_DISPLAY, (void **)&d) == 0 && d)
+                screen_get_display_property_iv(d, SCREEN_PROPERTY_ID, &did);
+            fprintf(log, "screen: window \"%s\" display %d, %dx%d at %d,%d, order %d, visible %d, pid %d\n",
+                    id, did, sz[0], sz[1], pos[0], pos[1], z, vis, pid);
+        }
+    }
+    fprintf(log, "screen: %d windows heard of\n", n);
+    screen_destroy_event(ev);
+    fflush(log);
+    report_displays(s, log);
+}

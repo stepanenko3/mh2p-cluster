@@ -1,0 +1,57 @@
+/*
+ * wn_reader - reads the turn card Waze shows on the CarPlay cockpit map: the
+ * manoeuvre from the arrow's shape, the distance from its digits.
+ *
+ * Pure C on a grey picture, no I/O and no state between pictures, so the same
+ * code runs on the unit and in the tests. Whatever it is not sure about is
+ * "no reading": an empty head-up display is better than a wrong arrow.
+ *
+ * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
+ */
+#ifndef WN_READER_H
+#define WN_READER_H
+#include <stdint.h>
+
+typedef struct { const uint8_t *px; int w, h, stride; } wn_image;
+typedef struct { int x, y, w, h; } wn_rect;
+
+typedef enum {
+    WN_NONE = 0,
+    WN_STRAIGHT, WN_KEEP_LEFT, WN_KEEP_RIGHT,
+    WN_SLIGHT_LEFT, WN_LEFT, WN_SHARP_LEFT,
+    WN_SLIGHT_RIGHT, WN_RIGHT, WN_SHARP_RIGHT,
+    WN_UTURN_LEFT, WN_UTURN_RIGHT,
+    WN_ROUNDABOUT, WN_ARRIVE,
+    WN_TURNS
+} wn_turn;
+
+/* how far the reader got; everything but WN_OK is "no reading" */
+typedef enum { WN_NO_CARD = 0, WN_NO_TEXT, WN_NO_ICON, WN_ODD_ICON, WN_OK } wn_status;
+
+typedef struct {
+    wn_status status;
+    wn_turn turn;
+    int angle;          /* the exit's direction, degrees: 0 straight on, 90 right, -90 left, +-180 back */
+    long meters;
+    char text[16];      /* "1.2 km" */
+    wn_rect card, icon; /* in the picture given */
+    int light;          /* dark ink on a light card */
+    char why[48];       /* for the log */
+} wn_reading;
+
+typedef struct wn_reader wn_reader;
+
+/* A reader for pictures up to max_w x max_h; NULL without memory. */
+wn_reader *wn_reader_new(int max_w, int max_h);
+void wn_reader_free(wn_reader *r);
+
+/* Reads the picture. Returns 1 when out->status is WN_OK. */
+int wn_read(wn_reader *r, const wn_image *im, wn_reading *out);
+
+/* The last picture's icon as rows of ' ' '.' '#', for the log (an icon the
+ * reader does not know). Writes at most n bytes; no text or map is in it. */
+void wn_icon_text(const wn_image *im, const wn_reading *rd, char *buf, int n);
+
+const char *wn_turn_name(wn_turn t);
+const char *wn_status_name(wn_status s);
+#endif

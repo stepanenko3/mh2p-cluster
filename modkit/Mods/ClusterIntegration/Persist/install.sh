@@ -55,6 +55,13 @@ if [[ -x "/eso/bin/apps/cluster/turn_anim.sh" && -f "/eso/bin/apps/cluster/turn_
         print "persist: started turn_anim.sh pid $!" >> "$DAEMON_LOG" 2>/dev/null
 fi
 
+# Waze's turn from its card on the cockpit map (waze_turns in settings.txt):
+# waze_nav.sh starts waze_nav, starts it again when it ends and keeps its log.
+if [[ -x "/eso/bin/apps/cluster/waze_nav.sh" && -f "/eso/bin/apps/cluster/waze_turns" ]]; then
+        /eso/bin/apps/cluster/waze_nav.sh >/dev/null 2>&1 &
+        print "persist: started waze_nav.sh pid $!" >> "$DAEMON_LOG" 2>/dev/null
+fi
+
 # Android Auto in gal: aa_nav.so writes /tmp/aa_nav.log (aa_navprobe.so of the
 # navprobe test packages /tmp/aa_navprobe.log), gone after the next boot. Copy
 # it to the ModKit log folder (the next ModKit run brings it to Logs/ on the
