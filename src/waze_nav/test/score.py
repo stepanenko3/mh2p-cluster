@@ -20,6 +20,8 @@ for t, l in zip(truth, out.splitlines()):
 n = len(truth)
 print("%s: %d pictures, right %d (%.1f %%), silent %d, WRONG %d" % (d, n, right, 100 * right / n, silent, wrong))
 for k, v in bad.most_common(12): print("   %3d  %s" % (v, k))
-# --quiet-ok: only a wrong reading fails (white cards, never seen on a car)
+# --need=PERCENT: what must be right, a wrong reading always fails; --quiet-ok: --need=0
 need = 100 if truth[0][1] == "none" else 0 if "--quiet-ok" in sys.argv else 98
+for a in sys.argv:
+    if a.startswith("--need="): need = int(a[7:])
 sys.exit(0 if wrong == 0 and right * 100 >= need * n else 1)

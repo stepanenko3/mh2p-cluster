@@ -8,9 +8,11 @@
 typedef struct wn_source wn_source;
 /* what: source_file: a folder; source_screen: the display's id. area: the part to read (w 0: all of it). */
 wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log);
-/* The picture now; 0 when there is one. It stays valid until the next call. */
+/* The picture now; 0 when there is one. It stays valid until the next call. Its pixels are there only where
+ * wn_source_fill() was called for them, a wn_fill of the source. */
 int wn_source_grab(wn_source *s, wn_image *out);
-/* Of the time in wn_source_grab() so far, the ms spent on turning the pictures into greys: the rest is the display's. */
+void wn_source_fill(void *source, int x, int y, int w, int h, int step);
+/* The ms spent on turning the pictures into greys so far, in wn_source_fill(). */
 long wn_source_grey_ms(const wn_source *s);
 void wn_source_close(wn_source *s);
 /* Writes the windows there are to the log (waze_turns=probe). */

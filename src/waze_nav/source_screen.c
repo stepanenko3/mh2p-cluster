@@ -21,6 +21,7 @@ struct wn_source {
     int stride, w, h;
     wn_rect area;
     uint8_t *luma;
+    short *from, *to;           /* the greys there are, per row of the area */
     long long grey_us;
 };
 
@@ -39,13 +40,47 @@ static void grey_row(const uint8_t *from, uint8_t *o, int w) {
     }
 }
 
+/* Of a row only the pixels with even x. */
+static void grey_half(const uint8_t *from, uint8_t *o, int w) {
+    uint8_t piece[1024];
+    while (w > 0) {
+        int n = w < (int)sizeof(piece) / 4 ? w : (int)sizeof(piece) / 4, x;
+        const uint8_t *p = piece;
+        memcpy(piece, from, (size_t)n * 4);
+        for (x = 0; x < n; x += 2, p += 8) o[x] = (uint8_t)((29 * p[0] + 150 * p[1] + 77 * p[2]) >> 8);
+        from += n * 4; o += n; w -= n;
+    }
+}
+
+void wn_source_fill(void *source, int x, int y, int w, int h, int step) {
+    wn_source *s = (wn_source *)source;
+    long long a = now_us();
+    int i, end = x + w;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || end > s->area.w || y + h > s->area.h) return;
+    for (i = y; i < y + h; i++) {
+        const uint8_t *p = s->ptr + (size_t)(s->area.y + i) * s->stride + s->area.x * 4;
+        uint8_t *o = s->luma + (size_t)i * s->area.w;
+        if (step == 2) {        /* what is there already is not lost: the same greys once more */
+            if (!(i & 1)) grey_half(p + (x & ~1) * 4, o + (x & ~1), end - (x & ~1));
+        } else if (s->from[i] == s->to[i]) {
+            grey_row(p + x * 4, o + x, w);
+            s->from[i] = (short)x; s->to[i] = (short)end;
+        } else {                /* what is missing on either side of what is there */
+            if (x < s->from[i]) { grey_row(p + x * 4, o + x, s->from[i] - x); s->from[i] = (short)x; }
+            if (end > s->to[i]) { grey_row(p + s->to[i] * 4, o + s->to[i], end - s->to[i]); s->to[i] = (short)end; }
+        }
+    }
+    a = now_us() - a;
+    if (a > 0 && a < 10000000) s->grey_us += a;         /* the unit's clock may be set meanwhile */
+}
+
 long wn_source_grey_ms(const wn_source *s) { return (long)(s->grey_us / 1000); }
 
 void wn_source_close(wn_source *s) {
     if (!s) return;
     if (s->pix) screen_destroy_pixmap(s->pix);
     if (s->ctx) screen_destroy_context(s->ctx);
-    free(s->all); free(s->luma); free(s);
+    free(s->all); free(s->luma); free(s->from); free(s->to); free(s);
 }
 
 wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log) {
@@ -86,7 +121,8 @@ wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log) {
         || screen_get_pixmap_property_pv(s->pix, SCREEN_PROPERTY_RENDER_BUFFERS, (void **)&s->buf) != 0
         || screen_get_buffer_property_pv(s->buf, SCREEN_PROPERTY_POINTER, &p) != 0 || !p
         || screen_get_buffer_property_iv(s->buf, SCREEN_PROPERTY_STRIDE, &s->stride) != 0 || s->stride < s->w * 4
-        || !(s->luma = (uint8_t *)malloc((size_t)s->area.w * s->area.h))) {
+        || !(s->luma = (uint8_t *)malloc((size_t)s->area.w * s->area.h))
+        || !(s->from = (short *)malloc((size_t)s->area.h * sizeof(short))) || !(s->to = (short *)malloc((size_t)s->area.h * sizeof(short)))) {
         fprintf(log, "screen: no buffer of %dx%d, errno %d\n", size[0], size[1], errno);
         goto bad;
     }
@@ -98,14 +134,9 @@ bad:
 }
 
 int wn_source_grab(wn_source *s, wn_image *out) {
-    int y;
-    long long a;
     if (screen_read_display(s->disp, s->buf, 0, NULL, 0) != 0) return -1;
-    a = now_us();
-    for (y = 0; y < s->area.h; y++)
-        grey_row(s->ptr + (size_t)(s->area.y + y) * s->stride + s->area.x * 4, s->luma + (size_t)y * s->area.w, s->area.w);
-    a = now_us() - a;
-    if (a > 0 && a < 10000000) s->grey_us += a;         /* the unit's clock may be set meanwhile */
+    memset(s->from, 0, (size_t)s->area.h * sizeof(short));
+    memset(s->to, 0, (size_t)s->area.h * sizeof(short));
     out->px = s->luma; out->w = s->area.w; out->h = s->area.h; out->stride = s->area.w;
     return 0;
 }

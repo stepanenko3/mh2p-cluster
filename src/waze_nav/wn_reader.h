@@ -51,6 +51,11 @@ void wn_reader_free(wn_reader *r);
  * processor; without this call every picture gets them all. */
 void wn_reader_ways(wn_reader *r, int n);
 
+/* A source may turn a picture into greys only where it is looked at. Then fill is called before the reader looks at the
+ * pixels x..x+w-1, y..y+h-1 of the picture; step 2: only at those with even x and y. */
+typedef void (*wn_fill)(void *who, int x, int y, int w, int h, int step);
+void wn_reader_fill(wn_reader *r, wn_fill fill, void *who);
+
 /* Reads the picture. Returns 1 when out->status is WN_OK. */
 int wn_read(wn_reader *r, const wn_image *im, wn_reading *out);
 

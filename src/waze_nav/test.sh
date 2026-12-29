@@ -13,12 +13,15 @@ SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 $CC $F $SAN test/unit.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_reader.c -o "$OUT/unit" -lpthread -lm
 $CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c source_file.c -o "$OUT/waze_nav" -lm
 $CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
-"$OUT/unit"
+$CC $F $SAN test/screen.c -o "$OUT/screen"
+"$OUT/unit" & u=$!; "$OUT/screen" & s=$!; wait $u; wait $s
 [ -n "$1" ] || { echo "no font named: the reader is not tested"; exit 0; }
 N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
-gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & wait
+gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & wait
 rc=0
-for d in dark light none more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
+for d in dark light none signs more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
+# lanes in place of the arrow: some are drawn too faint to tell apart, those are left alone
+"$PYTHON" test/score.py "$OUT/lanes" "$OUT/read" --need=90 || rc=1
 exit $rc

@@ -15,7 +15,7 @@ display 2 (cockpit picture) -> card -> arrow + distance -> filter -> /tmp/cluste
 | `wn_reader.c` | finds the card in the picture, reads arrow and distance (m, km, ft, mi), says why when it cannot |
 | `wn_filter.c` | two equal readings before a turn shows; the distance does not jump up; gone after three looks (0.5 s at least) without a card, 1.5 s with an unknown turn on it, or 3 s with one that cannot be read |
 | `wn_state.c` | reads and writes the state file next to `dio_cluster.so`, which keeps it open: in place, in one write, marked as ours |
-| `source_screen.c` | the picture on the unit (`screen_read_display`, read only); `source_file.c` the same from files |
+| `source_screen.c` | the picture on the unit (`screen_read_display`, read only), turned into greys only where the reader looks; `source_file.c` the same from files |
 | `waze_nav.sh` | starts it at boot, starts it again (10 times at most), keeps the log |
 
 Rules it keeps:
@@ -26,7 +26,9 @@ Rules it keeps:
 
 Limits: only while the map with the card is in the cockpit. No street, lanes or arrival time. Waze draws some
 roundabouts as a ring of arcs with the exit's number and no direction: those give the distance and "Exit N" in the
-street's line, without an arrow (not seen in a car yet). The lanes card without a turn shows nothing. The card may be
+street's line, without an arrow (not seen in a car yet). Where Waze draws the lanes in place of the arrow, the bright ones
+give the turn if they all say the same and a dim one beside them can be read; lanes that are too faint, or straight on,
+show nothing. Other cards of Waze's with a distance (a warning, a camera, police) are no turns. The card may be
 anywhere in the picture and move at any time: its place is remembered only to look there first.
 Waze can change its card at any time; then nothing is shown until the reader knows the new one.
 
@@ -52,7 +54,8 @@ map it brings the logs as well and takes the program off the unit; one more run 
 sh build.sh                    # Docker and the toolchain image, see the file; copies to the ModKit overlay
 sh test.sh                     # filter and state file
 sh test.sh Inter.ttf           # and the reader, on pictures it draws itself (python3 with Pillow, numpy, av); the set
-                               # `more` holds shapes that real captures showed the reader had wrong
+                               # `more` holds shapes that real captures showed the reader had wrong, `lanes` the lanes in
+                               # place of the arrow, `signs` cards with a distance and no turn
 python3 test/drive.py WAZE_NAV Inter.ttf [--soak 3600]    # the whole program against a phone that writes as well
 python3 test/jar_parser.py UNIT                            # records read back by the parser of CarPlayClusterIntegration
 ```

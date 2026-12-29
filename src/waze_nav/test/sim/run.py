@@ -97,7 +97,8 @@ def build(src, name, fault, dst):
         if fault in ("google", "google_card"):
             if fault == "google": rows = cover(rows, "google", mid, mid + 10000)
             guides.append((mid, mid + 10000))
-        if fault == "restart": ev.append((mid + 130, "crash")); off.append((mid + 130, mid + 10130))
+        if fault == "restart":                  # waze_nav.sh waits twice as long each time
+            ev.append((mid + 130, "crash")); off.append((mid + 130, mid + 130 + (5000 << sum(e[1] == "crash" for e in ev))))
         if fault == "replug": ev += [(mid, "map 0"), (mid + 7000, "map 1")]; off.append((mid, mid + 7000))
     gone = [(m, m + 7000) for f, m in plan if f == "replug"]
     shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst + "/states")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
-    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --more]
+    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -80,6 +80,37 @@ def draw_more(im, name, x, y, size, ink, dim, rnd, font, number=1):
         for k in range(3):
             d.arc((x - r, y - r, x + r, y + r), k * 120 + 10, k * 120 + 95, fill=ink, width=w)
         d.text((x, y), str(number), font=fonts(font, 500, int(size * .36)), fill=ink, anchor="mm")
+
+
+SIGNS = ("warning", "warning line", "bang", "round bang", "limit", "no entry", "camera", "police", "car", "pin", "parking", "lights", "cone", "tool", "flag line", "clock")
+
+
+def draw_sign(im, name, x, y, size, ink, bg, rnd, font):
+    """What Waze puts on its other cards, where a turn's arrow would be: a warning, a camera, police, a place."""
+    d = ImageDraw.Draw(im)
+    s = size * rnd.uniform(.45, 1.35) / 2
+    fill = rnd.choice((ink, rnd.randint(90, 200), rnd.randint(90, 200)))        # colours are greys here
+    on = rnd.choice((bg, 0, 255)) if fill not in (0, 255) else 255 - fill
+    line = max(3, int(s * rnd.uniform(.14, .26)))
+    P = lambda *q: [(x + a * s, y + b * s) for a, b in q]
+    B = lambda a, b, c, e: (x + a * s, y + b * s, x + c * s, y + e * s)
+    say = lambda t, size, fill, dy=0: d.text((x, y + dy * s), t, font=fonts(font, 700, int(size * s)), fill=fill, anchor="mm")
+    if name == "warning": d.polygon(P((0, -1), (1.1, .9), (-1.1, .9)), fill=fill); say("!", 1.3, on, .25)
+    elif name == "warning line": d.line(P((0, -1), (1.1, .9), (-1.1, .9), (0, -1), (1.1, .9)), fill=ink, width=line, joint="curve"); say("!", 1.2, ink, .25)
+    elif name == "bang": say("!", 2.6, ink)
+    elif name == "round bang": d.ellipse(B(-1, -1, 1, 1), fill=fill); say("!", 1.6, on)
+    elif name == "limit": d.ellipse(B(-1, -1, 1, 1), fill=255, outline=fill if fill != 255 else 100, width=line); say(str(rnd.randint(1, 13) * 10), .9, 0)
+    elif name == "no entry": d.ellipse(B(-1, -1, 1, 1), fill=fill); d.rectangle(B(-.65, -.2, .65, .2), fill=on)
+    elif name == "camera": d.rounded_rectangle(B(-1, -.6, 1, .7), int(.2 * s), fill=fill); d.rectangle(B(-.4, -.85, .4, -.5), fill=fill); d.ellipse(B(-.45, -.4, .45, .5), fill=on)
+    elif name == "police": d.polygon(P((0, -1), (.9, -.7), (.8, .3), (0, 1), (-.8, .3), (-.9, -.7)), fill=fill); say("*", 2, on, .3)
+    elif name == "car": d.rounded_rectangle(B(-1, -.2, 1, .5), int(.2 * s), fill=fill); d.polygon(P((-.6, -.2), (-.4, -.7), (.4, -.7), (.6, -.2)), fill=fill); d.ellipse(B(-.75, .3, -.25, .8), fill=ink); d.ellipse(B(.25, .3, .75, .8), fill=ink)
+    elif name == "pin": d.ellipse(B(-.7, -1, .7, .4), fill=fill); d.polygon(P((-.62, 0), (.62, 0), (0, 1.1)), fill=fill); d.ellipse(B(-.28, -.58, .28, -.02), fill=on)
+    elif name == "parking": d.rounded_rectangle(B(-.9, -.9, .9, .9), int(.25 * s), fill=fill); say("P", 1.6, on)
+    elif name == "lights": d.rounded_rectangle(B(-.45, -1, .45, 1), int(.2 * s), fill=fill); [d.ellipse(B(-.25, k - .25, .25, k + .25), fill=on) for k in (-.62, 0, .62)]
+    elif name == "cone": d.polygon(P((-.15, -1), (.15, -1), (.7, .8), (-.7, .8)), fill=fill); d.rectangle(B(-1, .8, 1, 1), fill=fill); d.rectangle(B(-.38, .05, .38, .3), fill=on)
+    elif name == "tool": d.line(P((-.8, .8), (.4, -.4)), fill=ink, width=line * 2); d.ellipse(B(0, -1, 1, 0), outline=ink, width=line)
+    elif name == "flag line": d.line(P((-.6, 1), (-.6, -1)), fill=ink, width=line); d.polygon(P((-.6, -1), (.8, -.6), (-.6, -.1)), fill=ink)
+    else: d.ellipse(B(-1, -1, 1, 1), outline=ink, width=line); d.line(P((0, -.6), (0, 0), (.45, .3)), fill=ink, width=line)
 
 
 def draw_turn(im, name, angle, x, y, size, ink, dim, rnd, open_head=False, swept=False):
@@ -169,6 +200,8 @@ def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None
     at = (100 * s * SS, 54 * s * SS, 66 * s * SS)
     if more in ("flag", "number"):
         draw_more(big, more, *at, ink, dim, rnd, font, angle)
+    elif more in SIGNS:
+        draw_sign(big, more, *at, ink, bg, rnd, font)
     elif name:
         draw_turn(big, name, angle, *at, ink, dim, rnd, more == "open head", more == "swept")
     mask = Image.new("L", big.size, 0)
@@ -216,6 +249,49 @@ def screen_card(im, rnd, font, kind, name, angle, num, unit):
     size = (cw, ch + st)
     im.paste(big.resize(size, Image.BOX), (rnd.randint(10, W - cw - 10), rnd.randint(8, H - ch - st - 10)), mask.resize(size, Image.BOX))
     return im
+
+
+def lanes_card(im, rnd, font, num, unit):
+    """The lanes in place of the arrow: a row of them at the card's foot, those to take bright. Returns what it says; a row
+    that says nothing sure (all dim or all bright, straight on, two different ways) is none."""
+    s = rnd.uniform(.8, 1.2)
+    day, k = rnd.random() < .3, s * SS
+    cw, ch, st = int(420 * s), int(170 * s), int(78 * s)
+    bg, ink = (rnd.randint(185, 255), 10) if day else (0, 255)
+    strip = bg if rnd.random() < .5 else bg - 14 if day else rnd.choice((28, 45, 64))
+    dim = strip + int((ink - strip) * rnd.uniform(.25, .6))
+    big = Image.new("L", (cw * SS, (ch + st) * SS), bg)
+    d = ImageDraw.Draw(big)
+    d.rectangle((0, ch * SS, cw * SS, (ch + st) * SS), fill=strip)
+    if rnd.random() < .6: d.rectangle((0, ch * SS, cw * SS, ch * SS + int(2 * k)), fill=(bg + ink) // 2)
+    d.text((40 * k, 66 * k), num + " " + unit, font=fonts(font, 600, int(50 * k)), fill=ink, anchor="ls")
+    d.text((40 * k, 126 * k), rnd.choice(("Main Street 12", "Exit 53: Airport", "E40 Lviv")), font=fonts(font, 600, int(38 * k)), fill=ink, anchor="ls")
+    ways = ("left", "slight_left", "straight", "slight_right", "right", "uturn_left")
+    kind = rnd.choice(("one", "one", "one", "two", "two", "dim", "bright", "straight", "mixed", "text"))
+    turn = "none"
+    if kind == "text":
+        d.text((40 * k, (ch + st * .65) * SS), rnd.choice(("and then", "towards Lviv", "1 7 4 T Y")), font=fonts(font, 500, int(40 * k)), fill=ink, anchor="ls")
+    else:
+        n = rnd.randint(2, 5)
+        row, lit = [rnd.choice(ways) for _ in range(n)], [False] * n
+        at = rnd.randrange(n)
+        if kind in ("one", "two"):
+            turn = row[at] = rnd.choice([w for w in ways if w != "straight"]); lit[at] = True
+            if kind == "two" and n > 2: row[(at + 1) % n] = turn; lit[(at + 1) % n] = True
+        elif kind == "bright": lit = [True] * n
+        elif kind == "straight": row[at] = "straight"; lit[at] = True
+        elif kind == "mixed":
+            n = max(n, 3); row, lit = (row + ["left", "right"])[:n], [False] * n
+            row[0], row[1], lit[0], lit[1] = "left", "straight", True, True
+        for i, (w, on) in enumerate(zip(row, lit)):
+            x = (cw * (i + .5) / n) * SS
+            draw_turn(big, w, 0, x, (ch + st * .5) * SS, 48 * k, ink if on else dim, dim, rnd)
+            if i: d.rectangle((cw * i / n * SS - k, (ch + st * .62) * SS, cw * i / n * SS + k, (ch + st * .78) * SS), fill=(strip + ink) // 2)
+    mask = Image.new("L", big.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big.width - 1, big.height - 1), int(rnd.uniform(10, 20) * k), fill=255)
+    size = (cw, ch + st)
+    im.paste(big.resize(size, Image.BOX), (rnd.randint(10, W - cw - 10), rnd.randint(8, H - ch - st - 10)), mask.resize(size, Image.BOX))
+    return turn, kind
 
 
 def h264(frames, crf):
@@ -291,6 +367,8 @@ def main():
     p.add_argument("--h264", action="store_true"); p.add_argument("--negative", action="store_true")
     p.add_argument("--more", action="store_true", help="shapes and cards found in real captures")
     p.add_argument("--small", action="store_true", help="a cockpit's small map: cards of 60 to 80 %, also in miles, some dimmed")
+    p.add_argument("--lanes", action="store_true", help="the lanes in place of the arrow")
+    p.add_argument("--signs", action="store_true", help="other cards with a distance: a warning, a camera, police; no turn")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -299,6 +377,17 @@ def main():
         if a.negative:
             im, kind = negative(rnd, a.font, i)
             truth.append("none|0|0|" + kind)
+        elif a.signs:
+            num, unit, m = distance(rnd)
+            day, sign = rnd.random() < .5, SIGNS[i % len(SIGNS)]
+            im = card(draw_map(rnd, day), rnd, a.font, day, "", 0, num, unit, scale=rnd.uniform(.62, 1.25), more=sign, tall=rnd.random() < .3)
+            truth.append("none|0|0|" + sign)
+        elif a.lanes:
+            num, unit, m = distance(rnd)
+            if rnd.random() < .2: m = rnd.randint(41, 90) * 25; num, unit, m = "%d,%03d" % (m // 1000, m % 1000), "ft", int(m * .3048 + .5)
+            im = draw_map(rnd, rnd.random() < .5)
+            turn, kind = lanes_card(im, rnd, a.font, num, unit)
+            truth.append("%s|0|%d|%s %s|%s" % (turn, m if turn != "none" else 0, num, unit, kind))
         elif a.small:
             name = (NAMES + ["number"])[i % (len(NAMES) + 1)]
             angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + i % 5 if name == "number" else 0

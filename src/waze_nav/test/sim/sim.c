@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 int wn_main(int argc, char **argv);
-struct wn_source { wn_image im; char name[64]; };
+struct wn_source { wn_image im; char name[64]; uint8_t *greys; int looks; };
 static struct wn_source g_src;
 static jmp_buf g_crash;
 static int g_real, g_over, g_cost, g_stuck;
@@ -54,6 +54,14 @@ int sim_read(wn_reader *r, const wn_image *im, wn_reading *o) {
 
 wn_source *wn_source_open(const char *what, const wn_rect *area, FILE *log) { (void)what; (void)area; (void)log; if (g_stuck && sim_now() - 1000000 > g_stuck) g_stuck = 0; return &g_src; }
 void wn_source_close(wn_source *s) { (void)s; }
+/* As on the unit: a pixel is there only once it was asked for. Until then it is black, grey or white, in turn. */
+void wn_source_fill(void *source, int x, int y, int w, int h, int step) {
+    const wn_source *s = (const wn_source *)source;
+    int i, k;
+    for (i = y; i < y + h; i++)
+        if (step == 1) memcpy(s->greys + (size_t)i * s->im.w + x, s->im.px + (size_t)i * s->im.stride + x, (size_t)w);
+        else if (!(i & 1)) for (k = x + (x & 1); k < x + w; k += 2) s->greys[(size_t)i * s->im.w + k] = s->im.px[(size_t)i * s->im.stride + k];
+}
 long wn_source_grey_ms(const wn_source *s) { (void)s; return 0; }
 void wn_source_report(wn_source *s, FILE *log) { (void)s; (void)log; }
 int wn_source_other(wn_source *s, int i, wn_image *out, int *id, FILE *log) { (void)s; (void)i; (void)out; (void)id; (void)log; return -1; }
@@ -69,7 +77,10 @@ int wn_source_grab(wn_source *s, wn_image *out) {
         if (play_picture(path, &s->im) != 0) { fprintf(stderr, "sim: %s is no picture\n", path); return -1; }
         snprintf(s->name, sizeof(s->name), "%s", n);
     }
+    if (!(s->greys = (uint8_t *)realloc(s->greys, (size_t)s->im.w * s->im.h))) return -1;
+    memset(s->greys, s->looks++ % 3 * 127, (size_t)s->im.w * s->im.h);
     *out = s->im;
+    out->px = s->greys; out->stride = s->im.w;
     return 0;
 }
 

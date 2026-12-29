@@ -22,6 +22,8 @@ int wn_shot_unpack(const uint8_t *b, long n, wn_image *im);
 typedef struct { const char *dir; int count, others, stopped, said; long bytes; long long last_ms; wn_reading was; } wn_shots;
 /* Looks what the folder holds from earlier starts, and makes it. */
 void wn_shots_open(wn_shots *s, const char *dir);
+/* Would wn_shots_look() keep it, room and number apart? Then the whole picture has to be there. */
+int wn_shots_due(const wn_shots *s, const wn_reading *rd, long long now);
 /* Keeps the picture if it is worth it: another turn, a card at another place, an icon not known, a card come or gone,
  * at most every 3 s, later 15 s; and one now and then whatever it shows. Half of the pictures are for the last kind at most. */
 void wn_shots_look(wn_shots *s, const wn_image *im, const wn_reading *rd, long long now, FILE *log);

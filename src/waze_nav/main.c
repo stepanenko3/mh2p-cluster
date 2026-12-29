@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
     wn_reading rd, last_rd;
     long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, busy_at = 0, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
     int failed = 0, opened = 0;         /* failed: in a row */
-    long grey_ms = 0, grey_was = 0, frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
+    long grey_ms = 0, grey_was = 0, grey, frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
     long long read0 = 0, find0 = 0, slowest0 = 0;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
@@ -192,14 +192,15 @@ int main(int argc, char **argv) {
             if (source && wn_source_grab(source, &im) == 0) {
                 long long a = now_ms(), b;
                 failed = 0;
-                grey_ms += wn_source_grey_ms(source) - grey_was;
-                grey_was = wn_source_grey_ms(source);
                 if (!reader) reader = wn_reader_new(im.w, im.h);
                 if (!reader) { LOG("no memory"); break; }
+                wn_reader_fill(reader, wn_source_fill, source);
                 wn_reader_ways(reader, filter.now.active ? 4 : 3);      /* all of them within the looks it takes to call a card gone */
                 wn_read(reader, &im, &rd);
                 b = now_ms();
-                read_ms += a - t; find_ms += b - a; frames++;
+                grey = wn_source_grey_ms(source) - grey_was;            /* done while the reader looks; the log counts it to the reading */
+                grey_was += grey; grey_ms += grey;
+                read_ms += a - t + grey; find_ms += b - a - grey; frames++;
                 if (b - t > slowest) slowest = b - t;
                 if (b - t > slowest0) slowest0 = b - t;
                 /* a tenth of one core at most (probe: a quarter), so 5 looks a second only where one takes 20 ms or less */
@@ -216,7 +217,10 @@ int main(int argc, char **argv) {
                     odd_logged++;
                     CHAT("icon not known:\n%s", art);
                 }
-                if (shots_dir && !show) wn_shots_look(&shots, &im, &rd, t, g_log);
+                if (shots_dir && !show && wn_shots_due(&shots, &rd, t)) {
+                    wn_source_fill(source, 0, 0, im.w, im.h, 1);
+                    wn_shots_look(&shots, &im, &rd, t, g_log);
+                }
                 last_rd = rd;
                 if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
                 /* A turn seen for the first time, or its card gone: the look that confirms it comes sooner. But not so soon

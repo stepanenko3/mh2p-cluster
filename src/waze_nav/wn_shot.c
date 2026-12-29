@@ -184,15 +184,18 @@ static int keep(wn_shots *s, const wn_image *im, const char *front, const char *
     return bad ? -1 : 0;
 }
 
-void wn_shots_look(wn_shots *s, const wn_image *im, const wn_reading *rd, long long now, FILE *log) {
-    char front[16], what[128];
+int wn_shots_due(const wn_shots *s, const wn_reading *rd, long long now) {
     const wn_reading *o = &s->was;
     int event, plain;
     event = rd->status != o->status || rd->turn != o->turn || rd->angle != o->angle || strcmp(rd->why, o->why)
         || abs(rd->card.x - o->card.x) > 16 || abs(rd->card.y - o->card.y) > 16 || abs(rd->card.h - o->card.h) > 16;
     plain = now - s->last_ms >= (s->count < 40 ? 20000 : 60000) && s->count < WN_SHOTS_MAX / 2;
-    if (now - s->last_ms < (s->count < WN_SHOTS_MAX / 2 ? 3000 : 15000) || !(event || plain)) return;
-    if (s->count >= WN_SHOTS_MAX || !room(s, log)) return;
+    return now - s->last_ms >= (s->count < WN_SHOTS_MAX / 2 ? 3000 : 15000) && (event || plain) && s->count < WN_SHOTS_MAX && !s->stopped;
+}
+
+void wn_shots_look(wn_shots *s, const wn_image *im, const wn_reading *rd, long long now, FILE *log) {
+    char front[16], what[128];
+    if (!wn_shots_due(s, rd, now) || !room(s, log)) return;
     s->last_ms = now;
     s->was = *rd;
     snprintf(front, sizeof(front), "p%04d", s->count + 1);

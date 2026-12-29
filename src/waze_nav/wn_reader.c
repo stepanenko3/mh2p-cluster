@@ -25,6 +25,7 @@
 #define ICON_MAX  200           /* an icon's largest side */
 #define PI 3.14159265358979323846
 #define RAY_MAX   (ICON_MAX * 2)
+#define TRACE(a, b)
 
 typedef struct { int x0, y0, x1, y1, area; } blob;      /* x1, y1 are inside */
 typedef struct { short x0, x1, y; int id; } run;
@@ -39,7 +40,10 @@ struct wn_reader {
     int max_h;
     /* where the last picture's card was, and what found it */
     wn_rect near;
-    int near_try, near_n;
+    int near_try, near_n, blurred;     /* blurred: looks in a row at which it was there and not readable */
+    int last_try;               /* the way that found the last card, plus one: tried first when the card is back */
+    wn_fill fill; void *who;    /* see wn_reader_fill() */
+    int ox, oy, half;           /* where the part looked at lies in the picture; half: every second pixel of it is there */
     int ways, next;             /* of the ways to find a card: how many per picture, the next one's turn */
     /* icon work space */
     uint8_t im[ICON_MAX * ICON_MAX], low[ICON_MAX * ICON_MAX];
@@ -50,6 +54,8 @@ struct wn_reader {
     uint8_t walled[(ICON_MAX + 2) * (ICON_MAX + 2)];    /* open_ring's */
     int step[16][RAY_MAX];
     short px[ICON_MAX * ICON_MAX], py[ICON_MAX * ICON_MAX];
+    /* the last icons read, one without and one with the faint roads, and what they read as: a turn lasts many pictures */
+    struct { uint8_t im[ICON_MAX * ICON_MAX], low[ICON_MAX * ICON_MAX]; int w, h, H; wn_status status; wn_turn turn; int angle; char why[48]; } known[2];
 };
 
 const char *wn_turn_name(wn_turn t) {
@@ -79,6 +85,18 @@ wn_reader *wn_reader_new(int max_w, int max_h) {
     r->right = (int *)malloc((size_t)max_h * sizeof(int));
     if (!r->label || !r->parent || !r->run || !r->mask || !r->left || !r->right) { wn_reader_free(r); return NULL; }
     return r;
+}
+
+void wn_reader_fill(wn_reader *r, wn_fill fill, void *who) { r->fill = fill; r->who = who; }
+
+/* These pixels of im are about to be looked at. */
+static void need(const wn_reader *r, const wn_image *im, int x, int y, int w, int h, int step) {
+    if (!r->fill) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (w > im->w - x) w = im->w - x;
+    if (h > im->h - y) h = im->h - y;
+    if (w > 0 && h > 0) r->fill(r->who, r->ox + x, r->oy + y, w, h, step);
 }
 
 void wn_reader_ways(wn_reader *r, int n) { r->ways = n < 1 ? 1 : n; }
@@ -255,6 +273,7 @@ static void erode(wn_reader *r, int w, int h, int thin) {
 static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, int thin, wn_rect *out, int *radius, int max) {
     int w = im->w / 2, h = im->h / 2, x, y, n, i, found = 0, shape;
     blob *all;
+    if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; }
     for (y = 0; y < h; y++) {
         const uint8_t *s = im->px + (size_t)(y * 2) * im->stride;
         uint8_t *m = r->mask + (size_t)y * w;
@@ -279,7 +298,11 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
         paint(r, w, h);
         shape = card_shape(r, &all[i], w, i, light == EVEN, &radius[found]);
         if (!shape || (shape == 1 && (bh > 330 || bw < bh * 3 / 2)) || (shape > 1 && (light == 1 || (thin && !light)))) continue;
-        if (shape == 3 && !strip_below(im, (all[i].x0 - thin) * 2, (all[i].y1 + thin) * 2 + 8, bw)) continue;
+        if (shape == 3) {
+            int y0 = (all[i].y1 + thin) * 2 + 8;
+            need(r, im, (all[i].x0 - thin) * 2, y0, bw, 1, 1);
+            if (!strip_below(im, (all[i].x0 - thin) * 2, y0, bw)) continue;
+        }
         out[found].x = (all[i].x0 - thin) * 2; out[found].y = (all[i].y0 - thin) * 2;
         out[found].w = bw; out[found].h = bh;
         found++;
@@ -340,10 +363,16 @@ static int likeness(const int *a, const unsigned char *t) {
  * IN_RING one a dozen pixels high in a ring: less alike, so it has to be far ahead of any other instead. */
 #define IN_RING 2
 static const char *glyph(const sheet *s, const blob *b, int height, int drop, int digit) {
-    int px[WN_GW * WN_GH], i, best = -1, sb = 0, second = 0;
+    int px[WN_GW * WN_GH], less[3][WN_GW * WN_GH], i, k, best = -1, sb = 0, second = 0;
     int w = b->x1 - b->x0 + 1, h = b->y1 - b->y0 + 1, aspect = 100 * w / h, ring = digit == IN_RING;
     digit = digit != 0;
     shrink(s, b, px);
+    /* so few pixels that a faint row or column more or less counts: also without the top one, the lowest, either side */
+    for (k = 0; k < 3 && ring; k++) {
+        blob c = *b;
+        if (k == 0) c.y0++; else if (k == 1) c.y1--; else { c.x0++; c.x1--; }
+        shrink(s, &c, less[k]);
+    }
     for (i = 0; i < WN_GLYPHS; i++) {
         const wn_glyph *g = &wn_glyphs[i];
         int isd = g->text[0] >= '0' && g->text[0] <= '9', v;
@@ -351,6 +380,7 @@ static const char *glyph(const sheet *s, const blob *b, int height, int drop, in
         if (abs(aspect - g->aspect) * 100 > g->aspect * 28) continue;
         if (!digit && (abs(height - g->height) > 14 || abs(drop - g->drop) > 14)) continue;
         v = likeness(px, g->px);
+        for (k = 0; k < 3 && ring; k++) { int q = likeness(less[k], g->px); if (q > v) v = q; }
         if (best >= 0 && !strcmp(wn_glyphs[best].text, g->text)) { if (v > sb) { sb = v; best = i; } }
         else if (v > sb) { second = sb; sb = v; best = i; }
         else if (v > second) second = v;
@@ -365,7 +395,12 @@ static int by_x(const void *a, const void *b) { return ((const blob *)a)->x0 - (
 static int value_of(const char *num, const char *unit, long *meters) {
     double v = 0, f = 0;
     int digits = 0, frac = 0;
-    const char *p;
+    const char *p = strchr(num, '.');
+    char whole[8];
+    if (p && p == num + 1 && strlen(p) == 4 && num[0] != '0' && strcmp(unit, "km") && strcmp(unit, "mi")) {   /* 1,025 ft */
+        snprintf(whole, sizeof(whole), "%c%s", num[0], p + 1);
+        num = whole;
+    }
     for (p = num; *p; p++) {
         if (*p == '.') { if (f || !digits) return 0; f = 1; continue; }
         digits++;
@@ -497,11 +532,11 @@ static int widest_part(const wn_reader *r, int far, int stroke, int *where) {
     return most;
 }
 
-typedef struct { double x, y, r; int count, round; } hole;
+typedef struct { double x, y, r; int count, round, area; } hole;
 
 /* The holes of r->low: how many of some size, and the largest. */
 static hole holes(wn_reader *r, int w, int h, int H) {
-    hole out = { 0, 0, 0, 0, 0 };
+    hole out = { 0, 0, 0, 0, 0, 0 };
     int i, n = 0, most = 0;
     uint8_t *m = r->low;                /* 0 empty, 1 ink, 2 seen */
 #define PUSH(j) do { if (!m[j]) { m[j] = 2; r->stack[n++] = (j); } } while (0)
@@ -535,6 +570,7 @@ static hole holes(wn_reader *r, int w, int h, int H) {
                 int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
                 most = area;
                 out.x = sx / area; out.y = sy / area; out.r = sqrt(area / PI);
+                out.area = area;
                 out.round = area * 5 >= H * H && bw * 10 >= bh * 7 && bh * 10 >= bw * 7 && area * 10 >= bw * bh * 6;
             }
         }
@@ -564,10 +600,12 @@ static wn_status odd(wn_reading *out, const char *why) {
     return WN_ODD_ICON;
 }
 
-/* The chequered flag: along most rows and most columns the ink comes and goes three times or more. No arrow does that
- * in both directions. */
+/* The chequered flag: a square; along most rows and most columns the ink comes and goes three times or more. No arrow
+ * does that in both directions, a round sign with a number on it does so in fewer. And moved by one of its 4 to 7 squares,
+ * sideways or down, it is its own opposite: more than half of the pixels change, of a "P" or a "120" in a disc fewer. */
 static int chequered(const uint8_t *im, int w, int x0, int y0, int x1, int y1) {
-    int pass, few[2];
+    int pass, few[2], w1 = x1 - x0 + 1, h1 = y1 - y0 + 1, n;
+    if (w1 * 10 < h1 * 9 || w1 * 100 > h1 * 112) return 0;          /* .97 to 1.05 in all pictures */
     for (pass = 0; pass < 2; pass++) {
         int a, b, lines = 0, many = 0;
         int a0 = pass ? x0 : y0, a1 = pass ? x1 : y1, b0 = pass ? y0 : x0, b1 = pass ? y1 : x1;
@@ -580,9 +618,20 @@ static int chequered(const uint8_t *im, int w, int x0, int y0, int x1, int y1) {
             }
             lines++; if (runs >= 3) many++;
         }
-        few[pass] = lines < 8 || many * 100 < lines * 45;
+        few[pass] = lines < 8 || many * 100 < lines * 65;
     }
-    return !few[0] && !few[1];
+    if (few[0] || few[1]) return 0;
+    for (n = 4; n <= 7; n++) {
+        int dx = (2 * w1 + n) / (2 * n), dy = (2 * h1 + n) / (2 * n), x, y, h = 0, v = 0;
+        for (y = y0; y <= y1; y++)
+            for (x = x0; x <= x1; x++) {
+                int on = im[y * w + x] != 0;
+                if (x + dx <= x1) h += on != (im[y * w + x + dx] != 0);
+                if (y + dy <= y1) v += on != (im[(y + dy) * w + x] != 0);
+            }
+        if (h * 2 > (w1 - dx) * h1 && v * 2 > (h1 - dy) * w1) return 1;
+    }
+    return 0;
 }
 
 /* A ring that is not closed (the way round it alone, the rest too faint to see): the point from which ink lies equally
@@ -779,6 +828,12 @@ static spot foremost(const wn_reader *r, int from, double dx, double dy) {
     return t;
 }
 
+/* By how many degrees the way from b to c leaves that from a to b. */
+static double turned(spot a, spot b, spot c) {
+    double d = fabs(heading(c.x - b.x, c.y - b.y) - heading(b.x - a.x, b.y - a.y));
+    return d > 180 ? 360 - d : d;
+}
+
 /* How uneven the head is on both sides of the line from its middle to a tip: the mean offset of its slices, in pixels.
  * Small for the real tip, large for a barb's. */
 static double lopsided(const wn_reader *r, spot tip, spot head) {
@@ -879,12 +934,95 @@ static int exit_head(const wn_reader *r, int far, int stroke, const hole *o, spo
     return all < .15 * stroke * n;              /* a tip .06, a barb taken for it .22 and more */
 }
 
+/* An exit whose head touches the ring or the way in: of all rays from the middle the one on which the ink outside the
+ * ring is its own mirror image. What lies on the way in, or would have to, does not count. */
+static int exit_mirror(const wn_reader *r, int w, int fh, int stroke, const hole *o, double foot, spot *head, spot *tip) {
+    double best = 1, ring = o->r + 1.3 * stroke, cut = o->r + 1.1 * stroke, wx = .75 * stroke + 1, l;
+    int32_t *at = (int32_t *)r->stack;
+    int i, k, n = 0, a, bad, all;
+    EACH_INK(r, k, i) {
+        double x = r->px[i] - o->x, y = r->py[i] - o->y;
+        if (x * x + y * y > ring * ring && !(y > 0 && fabs(r->px[i] - foot) < wx)) at[n++] = i;
+    }
+    if (n < 2 * stroke * stroke) return 0;
+    for (a = -148; a <= 148; a += 2) {
+        double ux = sin(a * PI / 180), uy = -cos(a * PI / 180), most = -1e9, side = 0, wide = 0;
+        int m = 0;
+        for (i = 0; i < n; i++) if ((l = (r->px[at[i]] - o->x) * ux + (r->py[at[i]] - o->y) * uy) > most) most = l;
+        if (most < o->r + 2 * stroke) continue;
+        for (i = bad = all = 0; i < n; i++) {
+            double x = r->px[at[i]] - o->x, y = r->py[at[i]] - o->y, al = x * ux + y * uy, ac = x * uy - y * ux, mx, my;
+            int X, Y, ax, ay, on = 0;
+            if (al > most - 1.2) { side += ac; m++; }
+            if (al < most - .8 * stroke && fabs(ac) > wide) wide = fabs(ac);
+            mx = al * ux - ac * uy; my = al * uy + ac * ux;             /* on the other side of the ray */
+            if (mx * mx + my * my < cut * cut || (my > 0 && fabs(mx + o->x - foot) < wx + 1)) continue;
+            X = (int)floor(mx + o->x + .5); Y = (int)floor(my + o->y + .5);
+            for (ay = Y - 1; ay <= Y + 1; ay++) for (ax = X - 1; ax <= X + 1; ax++)
+                if (ax >= 0 && ay >= 0 && ax < w && ay < fh && r->im[ay * w + ax]) on = 1;
+            all++; if (!on) bad++;
+        }
+        if (!all || all * 2 < n || fabs(side / m) > .5 * stroke || wide < 1.1 * stroke) continue;
+        l = (double)bad / all + fabs(side / m) / stroke * .02;
+        if (l < best) {
+            best = l;
+            tip->x = o->x + most * ux; tip->y = o->y + most * uy;
+            head->x = tip->x - 1.5 * stroke * ux; head->y = tip->y - 1.5 * stroke * uy; head->n = 1;
+        }
+    }
+    TRACE(12, best);
+    return best < .06;
+}
+
+/* How thick the ring is, but for the thinnest quarter of it. A roundabout's is as wide as its way in, dim in places; a map pin
+ * is a drop with a hole, thick all around. */
+static int ring_line(const wn_reader *r, int w, int fh, const hole *o, int stroke) {
+    int k, j, n, gap, thick[32];
+    double l;
+    for (k = 0; k < 32; k++) {
+        double ux = sin(k * PI / 16), uy = -cos(k * PI / 16);
+        for (l = 0, n = gap = 0; l < w + fh; l += .5) {
+            int x = (int)(o->x + l * ux + .5), y = (int)(o->y + l * uy + .5), ink;
+            if (x < 0 || y < 0 || x >= w || y >= fh) break;
+            ink = r->im[y * w + x] || r->low[y * w + x] == 1;
+            if (ink) { n++; gap = 0; }
+            else if ((n && ++gap > stroke) || l > 2 * o->r + 4) break;      /* a speck in the hole is not the ring */
+        }
+        for (j = k; j > 0 && thick[j - 1] > n; j--) thick[j] = thick[j - 1];
+        thick[j] = n;
+    }
+    return thick[8] / 2;
+}
+
+/* The line up to the head is of one width all the way: the most pixels, and the fewest, on a piece of it as long as it is
+ * wide, in percent of that square. Whatever covers a part of the icon makes it thicker or thinner there. */
+static void evenness(const wn_reader *r, int stroke, spot tip, int *most, int *least) {
+    int n[ICON_MAX * 4 + 8], i, k, a, last = 0, piece = 3 * stroke, sum;
+    double away = 3.6 * stroke;
+    memset(n, 0, sizeof(n));
+    *most = 0; *least = 1000;
+    EACH_INK(r, k, i) {
+        double x = r->px[i] - tip.x, y = r->py[i] - tip.y;
+        int d = r->dist[i];
+        if (d < 0 || d >= ICON_MAX * 4) continue;
+        if (x * x + y * y < away * away) { if (!last || d < last) last = d; continue; }
+        n[d]++;
+    }
+    for (a = piece, sum = 0, k = a; k < a + piece; k++) sum += n[k];
+    for (; a + piece < ICON_MAX * 4; a++) {
+        int v = sum * 100 / (stroke * stroke);
+        if (v > *most) *most = v;
+        if (a + piece < last && v < *least) *least = v;
+        sum += n[a + piece] - n[a];
+    }
+}
+
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
     int x, y, i, k, at = -1, far, open, stroke = 0, widest = 0, wide_at = 0, best = 1 << 20, a;
     spot tip = { 0, 0, 0 }, head = { 0, 0, 0 }, s0, s1;
-    double ang, off;
+    double ang, off, out_by;
     hole o = holes(r, w, fh, H);
     int ring = o.round || o.count;      /* then it is no U-turn, whatever its arrow looks like */
 
@@ -911,7 +1049,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     s1 = band(r, stroke * 3, stroke * 6);
     if (!s1.n || s0.y - s1.y < 0.6 * stroke || fabs(s1.x - s0.x) > 0.8 * (s0.y - s1.y)) return odd(out, "way in not upwards");
     if (o.round && road_round(r, w, fh, &o, stroke) < ROAD) return odd(out, "a hole without a road round it");
-    if (o.round && exit_head(r, far, stroke, &o, &head, &tip)) open = 2;
+    if (o.round && (exit_head(r, far, stroke, &o, &head, &tip) || exit_mirror(r, w, fh, stroke, &o, s0.x, &head, &tip))) open = 2;
     else if (barbs(r, w, fh, far, stroke, &head, &tip)) open = 1;
     else open = !o.round && head_axis(r, w, fh, far, stroke, &head, &tip) ? 2 : 0;
     /* the head: where the shape is widest in the last part of the way */
@@ -928,11 +1066,9 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
             spot t = foremost(r, wide_at, head.x - s1.x, head.y - s1.y);
             t = foremost(r, wide_at, t.x - head.x, t.y - head.y);
             off = lopsided(r, t, head);
-            if (off < .22 * stroke && off < lopsided(r, tip, head)) tip = t;
-            double d = heading(tip.x - head.x, tip.y - head.y) - heading(head.x - s1.x, head.y - s1.y);
-            while (d > 180) d -= 360;
-            while (d < -180) d += 360;
-            if (fabs(d) > 50) return !ring && hook(r, w, fh, out) ? WN_OK : odd(out, "head beside its line");
+            /* a small one's slices are less even: then it is the tip if it lies on the line and the other one does not */
+            if (off < lopsided(r, tip, head) && (off < .22 * stroke || (off < .35 * stroke && turned(s1, head, t) < 25 && turned(s1, head, tip) > 50))) tip = t;
+            if (turned(s1, head, tip) > 50) return !ring && hook(r, w, fh, out) ? WN_OK : odd(out, "head beside its line");
         }
     }
     ang = heading(tip.x - head.x, tip.y - head.y);
@@ -942,7 +1078,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
 
     if (!o.round && !o.count) {
         /* the way in and the way out both point at the middle of a ring */
-        hole q = { 0, 0, 0, 0, 0 };
+        hole q = { 0, 0, 0, 0, 0, 0 };
         int share = open_ring(r, w, fh, H, &q);
         double ex = heading(tip.x - q.x, tip.y - q.y) - ang;
         while (ex > 180) ex -= 360;
@@ -958,11 +1094,22 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
         if ((off > 180 ? 360 - off : off) > 40) return odd(out, "exit not away from the roundabout");
         /* a real one lies straight above its way in; noise can close the gap between an exit's arrow and the dim road */
         if (s0.y < o.y + o.r || fabs(s0.x - o.x) > 0.3 * o.r) return odd(out, "way in beside the roundabout");
+        if (ring_line(r, w, fh, &o, stroke) * 10 > 14 * stroke) return odd(out, "a pin, no roundabout");
         out->turn = WN_ROUNDABOUT;
         out->angle = (int)floor(heading(tx, ty) + 0.5);
         return WN_OK;
     }
-    if (o.count) return odd(out, "a hole, but no roundabout");
+    /* a line and its head have up to 1.9 times the ink of the line alone; a car, a badge and the like are solid */
+    if (r->inks * 30 > far * stroke * 21) return odd(out, "too solid for an arrow");
+    /* a fork's arrow can shut in a corner with the dim road beside it: .03 to .08, a ring's hole has .3 and more */
+    {
+        int most, least;
+        evenness(r, stroke, tip, &most, &least);
+        TRACE(14, most); TRACE(15, least);
+        if (most > 260 || least < 50) return odd(out, "a line of uneven width");
+    }
+    if (o.count && !(o.area * 8 < H * H && o.area * 20 < h * h && open && fabs(ang) > 25 && fabs(ang) < 70))
+        return odd(out, "a hole, but no roundabout");
     off = (tip.x - s0.x) / h;
     out->angle = (int)floor(ang + 0.5);
     a = out->angle < 0 ? -out->angle : out->angle;
@@ -981,10 +1128,20 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     if (a < 150 && (ang > 0) != (off > 0)) return odd(out, "head against its way");
     /* the tip of a slight turn or a fork is no further aside than .55 of the height, a square one's at least that; a
      * square one measures 78..96 degrees, a slight one seldom over 45 */
+    for (y = top; y < bottom && !r->im[y * w + (int)(s0.x + .5)]; y++) ;
+    if (a >= 70 && a < 113 && y - top < .15 * h) return odd(out, "a flag on its pole");     /* a bend lies .26 and more below the head */
+    if (fabs(off) > .9) return odd(out, "wider than an arrow");                       /* .82 and less */
+    if (a < 45 && fabs(off) < .3) return odd(out, "a head above its foot");       /* .43 and more; a flag on a pole .05 */
     if (a >= 45 && a < 72 && fabs(off) >= .6) return odd(out, "between slight and square");
     if (a >= 62 && a < 78 && fabs(off) < .55) return odd(out, "between square and slight");
     /* the tip is the outermost point (.05 of the height in all pictures); beyond a barb taken for it there is the real one */
-    if (a < 158 && beyond(r, w, tip, s0) > .07 * h) return odd(out, "a barb for a tip");
+    /* a barb for the tip is no head's axis; a wide head of a sharp turn reaches a little farther */
+    out_by = (a > 113 && lopsided(r, tip, head) < .15 * stroke ? .1 : .07) * h + (a > 113 ? .5 : 0);      /* half a pixel: a small icon is 45 high */
+    if (open == 1 && a > 113) {         /* an open head's ends are known; one of a sharp turn's lies farther out */
+        double end = fabs(tip.y - head.y) - fabs(tip.x - head.x) + .8 * stroke;
+        if (end > out_by) out_by = end;
+    }
+    if (a < 158 && beyond(r, w, tip, s0) > out_by) return odd(out, "a barb for a tip");
     if (a < 70) out->turn = ang > 0 ? WN_SLIGHT_RIGHT : WN_SLIGHT_LEFT;
     else if (a < 113) out->turn = ang > 0 ? WN_RIGHT : WN_LEFT;
     else if (a < 158) out->turn = ang > 0 ? WN_SHARP_RIGHT : WN_SHARP_LEFT;
@@ -1000,18 +1157,134 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     return WN_OK;
 }
 
+/* --------------------------------------------------------------- lanes */
+
+#define LANES 8
+/* Near a junction Waze can put the lanes in place of the arrow: a row of arrows at the card's foot, mostly in a strip
+ * of its own, the ones to take bright, the rest dim. The bright ones say the turn, if they all say the same and it is
+ * not straight on (that one can be any of the ways ahead). Letters are all of one grey, so without a dim arrow beside
+ * it there is no such row. c: where to look; H: a digit's height; ink: the grey of the card's writing. */
+static int read_lanes(wn_reader *r, const wn_image *im, const wn_rect *c, int H, int ink, wn_reading *out) {
+    int w = c->w, h = c->h, x, y, i, k, n, pass, bg, peak, dim = 0, lit = 0, arrows = 0, top = 0, bottom = -1, tall = 0, hist[256];
+    int seen[LANES], light[LANES], id[LANES];
+    blob *all, a[LANES];
+    wn_reading rd, one;
+    memset(&one, 0, sizeof(one));
+    if (w < H * 4 || h < H) return 0;
+    need(r, im, c->x, c->y, w, h, 1);
+#define GREY(X, Y) abs(im->px[(size_t)(c->y + (Y)) * im->stride + c->x + (X)] - bg)
+    memset(hist, 0, sizeof(hist));
+    for (y = 0; y < h && y < H * 3 / 2; y++) for (x = 0; x < w; x++) hist[im->px[(size_t)(c->y + y) * im->stride + c->x + x]]++;
+    for (i = bg = 0; i < 256; i++) if (hist[i] > hist[bg]) bg = i;
+    peak = abs(ink - bg);               /* the strip may be of another grey than the card */
+    if (peak < 48) return 0;
+    /* the bright shapes, for the row's place; then all in that row. What runs into the edge is the map */
+    for (pass = 0; pass < 2; pass++) {
+        k = pass ? (peak / 20 < 7 ? 7 : peak / 20) : peak / 2;
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++)
+            r->mask[(size_t)y * w + x] = (!pass || (y >= top && y <= bottom + 1)) && GREY(x, y) > k;
+        n = label_mask(r, w, h, 1);
+        if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return 0;
+        boxes(r, w, h, n, all);
+        for (i = 1; i <= n; i++) {
+            const blob *b = &all[i];
+            int bh = b->y1 - b->y0 + 1, bw = b->x1 - b->x0 + 1;
+            if (!b->x0 || b->x1 == w - 1 || !b->y0 || b->y1 == h - 1) continue;
+            if (!pass) {
+                if (bh * 100 < H * 65 || bh > H * 2 || bw > H * 2 || bw * 4 < bh || b->y1 <= bottom) continue;
+                bottom = b->y1; tall = bh;
+            } else if (bh * 100 < tall * 70) {
+                if (bw > tall / 2) break;       /* less is a mark between two lanes */
+            } else {
+                if (bw > tall * 3 / 2 || bw * 4 < bh || arrows == LANES) break;
+                id[arrows] = i; a[arrows++] = *b;
+            }
+        }
+        free(all);
+        if (i <= n || tall < 18) return 0;
+        top = bottom - tall - tall / 8;
+        if (top < 0) top = 0;
+    }
+    if (arrows < 2) return 0;
+    paint(r, w, h);
+    for (i = 0; i < arrows; i++) {              /* how bright: what a fifth of its pixels reach */
+        memset(hist, 0, sizeof(hist));
+        for (y = a[i].y0; y <= a[i].y1; y++) for (x = a[i].x0; x <= a[i].x1; x++)
+            if (r->label[(size_t)y * w + x] == id[i]) hist[GREY(x, y)]++;
+        for (k = 255, n = 0; k > 0 && (n += hist[k]) * 5 < a[i].area; k--) ;
+        seen[i] = k;
+        light[i] = k * 100 >= peak * 80;
+        if (light[i]) lit++;
+        else if (k * 100 > peak * 72) return 0;                                 /* neither */
+    }
+    if (!lit || lit == arrows) return 0;
+    for (i = 0; i < arrows; i++) {
+        int fw = a[i].x1 - a[i].x0 + 3, fh = a[i].y1 - a[i].y0 + 3, first = fh, last = 0;
+        if (fw > ICON_MAX || fh > ICON_MAX) return 0;
+        r->inks = 0;
+        for (y = 0; y < fh; y++) for (x = 0; x < fw; x++) {
+            int X = a[i].x0 - 1 + x, Y = a[i].y0 - 1 + y, at = y * fw + x;
+            r->px[at] = (short)x; r->py[at] = (short)y;
+            r->im[at] = r->low[at] = r->label[(size_t)Y * w + X] == id[i] && GREY(X, Y) * 2 > seen[i];
+            if (r->im[at]) { r->ink[r->inks++] = at; if (y < first) first = y; if (y > last) last = y; }
+        }
+        memset(&rd, 0, sizeof(rd));
+        k = read_turn(r, fw, fh, first, last, (last - first + 1) / 2, &rd) == WN_OK;
+        if (!light[i]) { dim += k; continue; }
+        if (!k || rd.turn == WN_STRAIGHT || rd.turn == WN_ROUNDABOUT || (one.turn && rd.turn != one.turn)) return 0;
+        one.turn = rd.turn; one.angle = rd.angle;
+        one.icon.x = c->x + a[i].x0; one.icon.y = c->y + a[i].y0;
+        one.icon.w = a[i].x1 - a[i].x0 + 1; one.icon.h = a[i].y1 - a[i].y0 + 1;
+    }
+#undef GREY
+    if (!dim) return 0;
+    out->turn = one.turn; out->angle = one.angle; out->icon = one.icon; out->why[0] = 0;
+    if (c->y + bottom >= out->card.y + out->card.h) out->card.h = c->y + bottom + 1 - out->card.y;
+    return 1;
+}
+
+/* Is the shape in the box shut in by something dimmer, as the "!" of a warning sign is? Of the pixels three beside the
+ * box, more than half are ink then; the dim roads cross it here and there only. */
+static int in_a_sign(const wn_reader *r, int w, int fh, int x0, int y0, int x1, int y1) {
+    int x, y, on = 0, all = 0;
+    x0 -= 3; y0 -= 3; x1 += 3; y1 += 3;
+    for (y = y0 < 0 ? 0 : y0; y <= y1 && y < fh; y++)
+        for (x = x0; x <= x1; x += y == y0 || y == y1 ? 1 : x1 - x0)
+            if (x >= 0 && x < w) { all++; on += r->low[y * w + x] != 0; }
+    return on * 2 > all;
+}
+
+/* read_turn(), or what it said when the very same icon was there last. */
+static wn_status turn_of(wn_reader *r, int w, int fh, int top, int bottom, int H, int slot, wn_reading *out) {
+    size_t n = (size_t)w * fh;
+    wn_status st;
+    if (r->known[slot].w == w && r->known[slot].h == fh && r->known[slot].H == H
+        && !memcmp(r->known[slot].im, r->im, n) && !memcmp(r->known[slot].low, r->low, n)) {
+        out->turn = r->known[slot].turn; out->angle = r->known[slot].angle;
+        memcpy(out->why, r->known[slot].why, sizeof(out->why));
+        return r->known[slot].status;
+    }
+    r->known[slot].w = w; r->known[slot].h = fh; r->known[slot].H = H;
+    memcpy(r->known[slot].im, r->im, n); memcpy(r->known[slot].low, r->low, n);     /* read_turn() writes to r->low */
+    st = read_turn(r, w, fh, top, bottom, H, out);
+    r->known[slot].status = st; r->known[slot].turn = out->turn; r->known[slot].angle = out->angle;
+    memcpy(r->known[slot].why, out->why, sizeof(out->why));
+    return st;
+}
+
 /* ---------------------------------------------------------------- a card */
 
 /* square: c is a piece of the picture around the writing, no card with round corners */
 static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, int light, int round, wn_reading *out) {
     sheet s;
     int hist[256], x, y, i, n, level, seen, total = 0, main_i = -1;
-    blob *all, b[MAX_BLOBS], line, ic;
+    blob *all, b[MAX_BLOBS], line, read, ic;
     wn_status st = WN_NO_TEXT;
     int above;
 
-    memset(&line, 0, sizeof(line));
+    memset(&read, 0, sizeof(read));
     s.im = im; s.card = *c;
+    need(r, im, c->x, c->y, c->w, c->h, 1);
     out->card = *c;
     /* inside of the card per row; the corners show the map */
     memset(hist, 0, sizeof(hist));
@@ -1066,6 +1339,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
             }
             if (mid) continue;
             if (!read_line(&s, b, m, k, out, &line)) continue;
+            read = line;
             /* the icon: the largest shape left of it, about in the line's height; without one, above it */
             st = WN_NO_ICON;
             main_i = -1;
@@ -1117,7 +1391,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                 for (faint = 0, t = WN_ODD_ICON; faint < 2; faint++) {
                     wn_reading was = *out;
                     wn_status before = t;
-                    int fw = x1 - x0 + 1, fh = y1 - y0 + 1;
+                    int fw = x1 - x0 + 1, fh = y1 - y0 + 1, sign;
                     low = s.peak * (faint ? 3 : 14) / 100;
                     r->inks = 0;
                     for (y = 0; y < fh; y++)
@@ -1128,8 +1402,14 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                             r->px[at] = (short)x; r->py[at] = (short)y;
                         }
                     out->why[0] = 0;
+                    sign = !faint && in_a_sign(r, fw, fh, ic.x0 - x0, ic.y0 - y0, ic.x1 - x0, ic.y1 - y0);
                     if (chequered(r->im, fw, ic.x0 - x0, ic.y0 - y0, ic.x1 - x0, ic.y1 - y0)) { out->turn = WN_ARRIVE; out->angle = 0; t = WN_OK; }
-                    else t = seen * 8 > ic.area ? odd(out, "more than one shape") : read_turn(r, fw, fh, ic.y0 - y0, ic.y1 - y0, H, out);
+                    else t = seen * 8 > ic.area ? odd(out, "more than one shape") : turn_of(r, fw, fh, ic.y0 - y0, ic.y1 - y0, H, faint, out);
+                    /* an arrow is 1.7 times as high as the digits or more, only of a roundabout less may be bright */
+                    if (t == WN_OK && out->turn != WN_ROUNDABOUT && (sign || bh * 10 < H * 14)) {
+                        t = odd(out, sign ? "a sign, no arrow" : "too small for an arrow");
+                        break;
+                    }
                     if (faint && (t != WN_OK || out->turn != WN_ROUNDABOUT)) { *out = was; t = before; }
                     if (t == WN_OK && (out->turn == WN_ROUNDABOUT || out->turn == WN_ARRIVE)) break;
                 }
@@ -1139,19 +1419,32 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
         }
     }
     free(all);
+    if (st == WN_NO_ICON) {
+        wn_rect in = *c, under = *c;
+        int H = read.y1 - read.y0 + 1, ink = s.bg < 128 ? s.bg + s.peak : s.bg - s.peak;
+        in.x += round / 4 + 3; in.w -= round / 2 + 6; in.y += read.y1 + H / 4; in.h -= read.y1 + H / 4 + 2;
+        under.y += c->h + 3; under.h = H * 5 / 2;
+        if (light == 1 && !round) { under.y = c->y + read.y1 + H / 4; under.h = H * 9 / 2; }    /* find_white()'s box */
+        if (under.y + under.h > im->h) under.h = im->h - under.y;
+        if (read_lanes(r, im, &under, H, ink, out) || read_lanes(r, im, &in, H, ink, out)) st = WN_OK;
+    }
     return st;
 }
 
 /* A white card on a white road or beside white land has no outline to find. Then its writing leads: a digit with
- * white around it. Gives the light box around the first such digit of each line. */
+ * white around it. Gives the light box around the first such digit of each line; of one size, that is. */
 static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
-    int w = im->w, h = im->h, x, y, n, i, k, found = 0;
+    int w = im->w, h = im->h, x, y, n, i, k, found = 0, size[MAX_CARDS];
     blob *all;
-    for (i = 0, y = 0; y < h; y++) {
+    if (!r->half) { need(r, im, 0, 0, w, h, 2); r->half = 1; }
+    for (i = 0, y = 0; y < h; y += 2) for (x = 0; x < w; x += 2) i += im->px[(size_t)y * im->stride + x] >= 250;
+    if (i < 1000) return 0;             /* no white of a card's size; a small map lies in a dark cockpit by day as well */
+    need(r, im, 0, 0, w, h, 1);
+    for (y = 0; y < h; y++) {
         const uint8_t *s = im->px + (size_t)y * im->stride;
-        for (x = 0; x < w; x++) i += r->mask[(size_t)y * w + x] = s[x] < 128;
+        uint8_t *m = r->mask + (size_t)y * w;
+        for (x = 0; x < w; x++) m[x] = s[x] < 128;
     }
-    if (!i || i > w * h / 3) return 0;                  /* a night picture */
     n = label_mask(r, w, h, 1);
     if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return 0;
     boxes(r, w, h, n, all);
@@ -1160,8 +1453,8 @@ static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
         int H = b->y1 - b->y0 + 1, W = b->x1 - b->x0 + 1, top, bottom, left, right, known = 0;
         long white;
         if (H < 16 || H > 80 || W > H || W * 5 < H || b->x0 < 2 * H || b->x1 + 3 * H >= w || b->y0 < H || b->y1 + H >= h) continue;
-        for (k = 0; k < found; k++)
-            if (b->x0 >= out[k].x && b->x1 < out[k].x + out[k].w && b->y0 >= out[k].y && b->y1 < out[k].y + out[k].h) known = 1;
+        for (k = 0; k < found; k++)     /* the box of a larger shape, the icon say, is too large for the writing */
+            if (H * 5 > size[k] * 4 && b->x0 >= out[k].x && b->x1 < out[k].x + out[k].w && b->y0 >= out[k].y && b->y1 < out[k].y + out[k].h) known = 1;
         if (known) continue;
         /* on white, not on light land: the lines right above and below it */
         for (x = b->x0 - H / 2, k = 0, white = 0; x < b->x0 + 2 * H; x++, k += 2)
@@ -1174,7 +1467,7 @@ static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
         if (top < 0) top = 0;
         if (bottom > h - 1) bottom = h - 1;
         out[found].x = left; out[found].y = top; out[found].w = right - left + 1; out[found].h = bottom - top + 1;
-        found++;
+        size[found++] = H;
     }
     free(all);
     return found;
@@ -1186,6 +1479,12 @@ static const struct { int light, limit, thin; } tries[] = {
     { 0, 8, 3 }, { 0, 20, 3 }, { EVEN, 3, 0 }, { EVEN, 2, 1 } };
 #define TRIES (int)(sizeof(tries) / sizeof(tries[0]))
 
+/* The same turn, read twice off one picture? An angle may differ by the rounding, an exit's number may not. */
+static int same_turn(const wn_reading *a, const wn_reading *b) {
+    int d = abs(a->angle - b->angle);
+    return a->turn == b->turn && a->meters == b->meters && (a->turn == WN_EXIT_NUMBER ? !d : (d > 180 ? 360 - d : d) <= 5);
+}
+
 /* The white cards. One card may give a box for each of its lines, so only another turn makes it two. */
 static void try_white(wn_reader *r, const wn_image *im, wn_reading *best) {
     wn_rect cards[MAX_CARDS];
@@ -1194,8 +1493,7 @@ static void try_white(wn_reader *r, const wn_image *im, wn_reading *best) {
     for (i = 0; i < n; i++) {
         memset(&rd, 0, sizeof(rd));
         rd.status = read_card(r, im, &cards[i], 1, 0, &rd);
-        if (rd.status == WN_OK && best->status == WN_OK
-            && (rd.turn != best->turn || rd.angle != best->angle || rd.meters != best->meters)) {
+        if (rd.status == WN_OK && best->status == WN_OK && !same_turn(&rd, best)) {
             memset(best, 0, sizeof(*best));
             snprintf(best->why, sizeof(best->why), "two cards");
             best->status = WN_ODD_ICON;
@@ -1228,7 +1526,17 @@ static void try_cards(wn_reader *r, const wn_image *im, int t, wn_reading *best)
 static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
     int t, k;
     if (r->ways > TRIES) r->next = 0;
-    for (k = 0; k < r->ways && r->next < TRIES; k++) {
+    /* the way that worked last comes first; the others share what is left, one after another over the pictures */
+    k = 0;
+    if (r->ways <= TRIES && r->last_try && r->last_try <= TRIES && r->next != r->last_try - 1) {
+        t = r->last_try - 1;
+        try_cards(r, im, t, best);
+        if (!strcmp(best->why, "two cards")) { r->next = 0; return; }
+        if (best->status >= WN_ODD_ICON) { r->near = best->card; r->near_try = t; r->near_n = 0; }
+        if (best->status == WN_OK) { r->next = t; return; }
+        k = 1;
+    }
+    for (; k < r->ways && r->next < TRIES; k++) {
         wn_status was = best->status;
         t = r->next++;
         try_cards(r, im, t, best);
@@ -1262,14 +1570,22 @@ int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
             if (x1 - x0 >= 64 && y1 - y0 >= 64) {
                 x0 &= ~1; y0 &= ~1;
                 part.px += (size_t)y0 * im->stride + x0; part.w = x1 - x0; part.h = y1 - y0;
+                r->ox = x0; r->oy = y0; r->half = 1;
+                need(r, &part, 0, 0, part.w, part.h, 1);
                 try_cards(r, &part, r->near_try, &best);
                 best.card.x += x0; best.card.y += y0; best.icon.x += x0; best.icon.y += y0;
+                r->last_try = r->near_try + 1;
+                /* the card is there, its writing half way from one distance to the next: no need to search for it */
+                if (best.status == WN_NO_TEXT && best.card.w && abs(best.card.x - r->near.x) + abs(best.card.y - r->near.y) < 16
+                    && abs(best.card.w - r->near.w) < 32 && r->blurred++ < 2) { *out = best; out->turn = WN_NONE; out->angle = 0; return 0; }
             }
         }
+        if (best.status > WN_NO_TEXT) r->blurred = 0;
         if (best.status < WN_ODD_ICON || !strcmp(best.why, "two cards")) {
             memset(&best, 0, sizeof(best));
             if (r->near.w) r->next = r->near_try % TRIES;
             r->near.w = 0;
+            r->ox = r->oy = r->half = 0;
             whole_picture(r, im, &best);
         }
     }
