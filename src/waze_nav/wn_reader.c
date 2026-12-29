@@ -143,7 +143,7 @@ static int card_shape(const wn_reader *r, const blob *b, int w, int id) {
     /* the four corners are cut off, and the sides between them are there */
     for (k = 0; k < 4; k++) {
         int cx = k & 1 ? b->x1 : b->x0, cy = k & 2 ? b->y1 : b->y0, dx = k & 1 ? -1 : 1, dy = k & 2 ? -1 : 1;
-        int m = bh / 10 < 3 ? 3 : bh / 10, on = 0;
+        int m = bh / 16 < 4 ? 4 : bh / 16, on = 0;     /* a tall card's corners are small */
         for (y = 0; y < m; y++)
             for (x = 0; x + y < m; x++)
                 if (r->label[(size_t)(cy + dy * y) * w + cx + dx * x] == id) on++;
@@ -322,7 +322,8 @@ static int read_line(const sheet *s, const blob *b, int n, int i, wn_reading *ou
                 dot = j;
             }
         h = c.y1 - c.y0 + 1;
-        if (!dot && h * 100 < H * 40 && (c.x1 - c.x0 + 1) * 100 < H * 34) {
+        /* a point, or a comma: that one is up to half a digit high and hangs below the line */
+        if (!dot && h * 100 < H * 52 && (c.x1 - c.x0 + 1) * 100 < H * 38) {
             if (letters || !digits || c.y0 < base - H * 35 / 100 || strchr(num, '.')) return 0;
             strcat(num, ".");
         } else if (!letters && h * 100 >= H * 91 && h * 100 <= H * 110 && abs(c.y1 - base) * 100 <= H * 9
@@ -436,10 +437,207 @@ static wn_status odd(wn_reading *out, const char *why) {
     return WN_ODD_ICON;
 }
 
+/* The chequered flag: along most rows and most columns the ink comes and goes three times or more. No arrow does that
+ * in both directions. */
+static int chequered(const uint8_t *im, int w, int x0, int y0, int x1, int y1) {
+    int pass, few[2];
+    for (pass = 0; pass < 2; pass++) {
+        int a, b, lines = 0, many = 0;
+        int a0 = pass ? x0 : y0, a1 = pass ? x1 : y1, b0 = pass ? y0 : x0, b1 = pass ? y1 : x1;
+        for (a = a0 + (a1 - a0) / 5; a <= a1 - (a1 - a0) / 5; a++) {
+            int runs = 0, on = 0;
+            for (b = b0; b <= b1; b++) {
+                int v = pass ? im[b * w + a] : im[a * w + b];
+                if (v && !on) runs++;
+                on = v;
+            }
+            lines++; if (runs >= 3) many++;
+        }
+        few[pass] = lines < 8 || many * 100 < lines * 45;
+    }
+    return !few[0] && !few[1];
+}
+
+/* A ring that is not closed (the way round it alone, the rest too faint to see): the point from which ink lies equally
+ * far in most directions. Returns the share of the directions, in percent. */
+#define RAYS 16
+static int ring_at(const wn_reader *r, int w, int fh, int H, int x, int y, short step[RAYS][2], hole *o, int best) {
+    int d[RAYS], k, n, m, at, far = H * 9 / 10, met = 0;
+    if (r->im[y * w + x]) return best;
+    for (k = 0; k < RAYS; k++) {
+        int fx = x * 256 + 128, fy = y * 256 + 128;
+        for (n = 1, d[k] = 0; n < far; n++) {
+            int X = (fx += step[k][0]) >> 8, Y = (fy += step[k][1]) >> 8;
+            if (X < 0 || Y < 0 || X >= w || Y >= fh) break;
+            if (r->im[Y * w + X]) { d[k] = n; met++; break; }
+        }
+        if ((met + RAYS - 1 - k) * 100 / RAYS <= best) return best;     /* no better any more */
+    }
+    for (at = H / 5; at < H * 7 / 10; at++) {
+        for (k = 0, m = 0; k < RAYS; k++) if (d[k] && abs(d[k] - at) * 100 <= at * 14 + 50) m++;
+        if (m * 100 / RAYS > best) { best = m * 100 / RAYS; o->x = x; o->y = y; o->r = at; }
+    }
+    return best;
+}
+
+static int open_ring(const wn_reader *r, int w, int fh, int H, hole *o) {
+    int x, y, k, best = 30, gap = H / 9 < 2 ? 2 : H / 9, cx, cy;
+    short step[RAYS][2];
+    for (k = 0; k < RAYS; k++) {
+        step[k][0] = (short)floor(256 * sin(k * 2 * PI / RAYS) + .5);
+        step[k][1] = (short)floor(-256 * cos(k * 2 * PI / RAYS) + .5);
+    }
+    for (y = H / 4; y < fh - H / 4; y += gap)
+        for (x = H / 4; x < w - H / 4; x += gap) best = ring_at(r, w, fh, H, x, y, step, o, best);
+    if (best <= 30) return 0;
+    cx = (int)o->x; cy = (int)o->y;             /* and once more close to the best point */
+    for (y = cy - gap + 1; y < cy + gap; y++)
+        for (x = cx - gap + 1; x < cx + gap; x++)
+            if (x >= 0 && y >= 0 && x < w && y < fh) best = ring_at(r, w, fh, H, x, y, step, o, best);
+    return best;
+}
+#undef RAYS
+
+/* The two barbs of an open arrow head (the shape's two farthest ends, nothing between them and the line): the tip lies
+ * before their middle. cut: the way from which on a pixel belongs to the ends. */
+static int barbs_at(wn_reader *r, int w, int fh, int cut, int stroke, spot *head, spot *tip) {
+    int i, n, k = 0;
+    spot s[2];
+    double dx, dy, l, sg;
+    if (cut < stroke * 6) return 0;
+    for (i = 0; i < w * fh; i++) r->low[i] = r->dist[i] >= cut;
+    for (i = 0; i < w * fh; i++) {
+        double sx = 0, sy = 0; int c = 0;
+        if (r->low[i] != 1) continue;
+        r->low[i] = 2; r->stack[0] = i; n = 1;
+        while (n) {
+            int j = r->stack[--n], X = j % w, Y = j / w, ax, ay;
+            sx += X; sy += Y; c++;
+            for (ay = Y - 1; ay <= Y + 1; ay++) for (ax = X - 1; ax <= X + 1; ax++)
+                if (ax >= 0 && ay >= 0 && ax < w && ay < fh && r->low[ay * w + ax] == 1) { r->low[ay * w + ax] = 2; r->stack[n++] = ay * w + ax; }
+        }
+        if (c * 3 < stroke * stroke) continue;
+        if (k == 2) return 0;
+        s[k].x = sx / c; s[k].y = sy / c; s[k++].n = c;
+    }
+    if (k != 2) return 0;
+    dx = s[1].x - s[0].x; dy = s[1].y - s[0].y; l = sqrt(dx * dx + dy * dy);
+    if (l < 2.2 * stroke) return 0;
+    head->x = (s[0].x + s[1].x) / 2; head->y = (s[0].y + s[1].y) / 2;
+    /* open: a gap between either barb and the line */
+#define INK(px, py) (r->im[(int)((py) + .5) * w + (int)((px) + .5)])
+    for (n = 20, i = 0; n <= 38; n += 2) {
+        if (!INK(s[0].x + dx * n / 100, s[0].y + dy * n / 100)) i |= 1;
+        if (!INK(s[1].x - dx * n / 100, s[1].y - dy * n / 100)) i |= 2;
+    }
+#undef INK
+    if (i != 3) return 0;
+    for (sg = -1; sg <= 1; sg += 2) {
+        double px = head->x - sg * dy / l * l * .5, py = head->y + sg * dx / l * l * .5;
+        int X = (int)(px + .5), Y = (int)(py + .5), ax, ay, on = 0, d = 0;
+        for (ay = Y - stroke / 2; ay <= Y + stroke / 2; ay++) for (ax = X - stroke / 2; ax <= X + stroke / 2; ax++)
+            if (ax >= 0 && ay >= 0 && ax < w && ay < fh && r->im[ay * w + ax]) { on++; if (r->dist[ay * w + ax] > d) d = r->dist[ay * w + ax]; }
+        k = sg < 0 ? 0 : 1;
+        s[k].x = px; s[k].y = py; s[k].n = on ? d : -1;
+    }
+    k = s[1].n > s[0].n;
+    if (s[k].n < 0) return 0;
+    *tip = s[k];
+    return 1;
+}
+
+static int barbs(wn_reader *r, int w, int fh, int far, int stroke, spot *head, spot *tip) {
+    int m;
+    for (m = 5; m <= 16; m++) if (barbs_at(r, w, fh, far - stroke * 3 * m / 10, stroke, head, tip)) return 1;
+    return 0;
+}
+
+/* Waze's other roundabout: a ring of arcs with the exit's number in it. The number says nothing about the direction,
+ * so it is no turn; the log names it. b: the shapes left of the line. Returns the number or 0. */
+static int ring_number(const sheet *s, const blob *b, int k, const blob *line, int H) {
+    int i, j, x, y;
+    for (i = 0; i < k; i++) {
+        int h = b[i].y1 - b[i].y0 + 1, w = b[i].x1 - b[i].x0 + 1, cx = (b[i].x0 + b[i].x1) / 2, cy = (b[i].y0 + b[i].y1) / 2, hit = 0;
+        const char *t;
+        if (b[i].x1 >= line->x0 || h * 100 < H * 45 || h > H || w > h || abs(cy - (line->y0 + line->y1) / 2) > H * 3 / 2) continue;
+        for (j = 0; j < 16; j++) {
+            double sx = sin(j * PI / 8), sy = cos(j * PI / 8);
+            int n, on = 0;
+            for (n = H * 6 / 10; n <= H * 13 / 10 && !on; n++) {
+                x = (int)(cx + sx * n + .5); y = (int)(cy + sy * n + .5);
+                on = x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && x < line->x0 && contrast(s, x, y) * 5 > s->peak;
+            }
+            hit += on;
+        }
+        if (hit < 9) continue;
+        t = glyph(s, &b[i], 100, 0, 1);
+        return t && t[0] > '0' ? t[0] - '0' : -1;
+    }
+    return 0;
+}
+
+/* Waze's U-turn as a hook: its way in ends higher up than the head, which points straight down. Looked at from the
+ * other end. */
+static int hook(wn_reader *r, int w, int fh, wn_reading *out) {
+    int i, at = 0, far, area = 0, stroke, a, widest = 0, wide_at = 0;
+    spot tip, head, foot;
+    double ang;
+    for (i = 0; i < w * fh; i++) if (r->dist[i] > r->dist[at]) at = i;
+    far = walk(r, w, fh, at);
+    for (i = 0; i < w * fh; i++) area += r->dist[i] >= 0;
+    if (far < 9) return 0;
+    stroke = 3 * area / far;
+    foot = band(r, w, fh, 0, stroke * 3);
+    for (a = far - 3; a > far - stroke * 12 && a > stroke * 3; a--) {
+        spot b = band(r, w, fh, a - 3, a + 2);
+        if (b.n > widest) { widest = b.n; wide_at = a; }
+    }
+    if (widest < 2 * stroke * 145 / 100 || far - wide_at < stroke * 3 * 6 / 10 || far < stroke * 3 * 6) return 0;
+    tip = band(r, w, fh, far - 4, far);
+    head = band(r, w, fh, wide_at - 2, wide_at + 3);
+    ang = heading(tip.x - head.x, tip.y - head.y);
+    if (fabs(ang) < 160 || tip.y < foot.y || fabs(tip.x - foot.x) < 2 * stroke) return 0;
+    out->turn = tip.x < foot.x ? WN_UTURN_LEFT : WN_UTURN_RIGHT;
+    out->angle = 180;
+    return 1;
+}
+
+/* The end of the shape in the direction dx, dy, among what is no nearer than `from`. */
+static spot foremost(const wn_reader *r, int w, int fh, int from, double dx, double dy) {
+    double l = sqrt(dx * dx + dy * dy), most = -1e9, sx = 0, sy = 0;
+    spot t = { 0, 0, 0 };
+    int i;
+    if (l < .01) l = .01;
+    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) {
+        double d = ((i % w) * dx + (i / w) * dy) / l;
+        if (d > most) most = d;
+    }
+    for (i = 0; i < w * fh; i++)
+        if (r->dist[i] >= from && ((i % w) * dx + (i / w) * dy) / l > most - 1.2) { sx += i % w; sy += i / w; t.n++; }
+    if (t.n) { t.x = sx / t.n; t.y = sy / t.n; }
+    return t;
+}
+
+/* How uneven the head is on both sides of the line from its middle to a tip: the mean offset of its slices, in pixels.
+ * Small for the real tip, large for a barb's. */
+static double lopsided(const wn_reader *r, int w, int fh, spot tip, spot head) {
+    double dx = head.x - tip.x, dy = head.y - tip.y, l = sqrt(dx * dx + dy * dy), sum[64] = { 0 }, all = 0;
+    int i, n[64] = { 0 }, area = 0;
+    if (l < 1) return 1e9;
+    dx /= l; dy /= l;
+    for (i = 0; i < w * fh; i++) if (r->im[i]) {
+        double x = i % w - tip.x, y = i / w - tip.y, along = x * dx + y * dy;
+        if (along < 0 || along > 1.3 * l || along >= 63 || fabs(y * dx - x * dy) > 2.5 * l + 3) continue;
+        sum[(int)along] += y * dx - x * dy; n[(int)along]++; area++;
+    }
+    for (i = 0; i < 64; i++) all += fabs(sum[i]);
+    return area ? all / area : 1e9;
+}
+
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
-    int x, y, i, at = -1, far, stroke = 0, widest = 0, wide_at = 0, best = 1 << 20, a;
+    int x, y, i, at = -1, far, open, stroke = 0, widest = 0, wide_at = 0, best = 1 << 20, a;
     spot tip, head, s0, s1;
     double ang, off;
     hole o = holes(r, w, fh, H);
@@ -470,23 +668,48 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     s0 = band(r, w, fh, 0, stroke * 3);
     s1 = band(r, w, fh, stroke * 3, stroke * 6);
     if (!s1.n || s0.y - s1.y < 0.6 * stroke || fabs(s1.x - s0.x) > 0.8 * (s0.y - s1.y)) return odd(out, "way in not upwards");
+    open = barbs(r, w, fh, far, stroke, &head, &tip);
     /* the head: where the shape is widest in the last part of the way */
-    for (a = far - 3; a > far - stroke * 3 * 4 && a > stroke * 3; a -= 1) {
+    if (!open) for (a = far - 3; a > far - stroke * 3 * 4 && a > stroke * 3; a -= 1) {
         spot b = band(r, w, fh, a - 3, a + 2);           /* two pixels of way */
         if (b.n > widest) { widest = b.n; wide_at = a; }
     }
     /* b.n counts two pixels of way, a slanted front more than its width */
-    if (widest < 2 * stroke * 145 / 100) return odd(out, "no arrow head");
-    if (far - wide_at < stroke * 3 * 6 / 10) return odd(out, "blunt end");
-    tip = band(r, w, fh, far - 4, far);
-    head = band(r, w, fh, wide_at - 2, wide_at + 3);
+    if (!open) {
+        if (widest < 2 * stroke * 145 / 100) return hook(r, w, fh, out) ? WN_OK : odd(out, "no arrow head");
+        if (far - wide_at < stroke * 3 * 6 / 10) return odd(out, "blunt end");
+        tip = band(r, w, fh, far - 4, far);
+        head = band(r, w, fh, wide_at - 2, wide_at + 3);
+        /* the head goes on where its line went: half of an open head does not */
+        s1 = band(r, w, fh, wide_at - stroke * 9, wide_at - stroke * 6);
+        if (s1.n) {
+            /* a barb can be as far a walk as the tip: the tip is what reaches furthest the way the line goes */
+            spot t = foremost(r, w, fh, wide_at, head.x - s1.x, head.y - s1.y);
+            t = foremost(r, w, fh, wide_at, t.x - head.x, t.y - head.y);
+            off = lopsided(r, w, fh, t, head);
+            if (off < .22 * stroke && off < lopsided(r, w, fh, tip, head)) tip = t;
+            double d = heading(tip.x - head.x, tip.y - head.y) - heading(head.x - s1.x, head.y - s1.y);
+            while (d > 180) d -= 360;
+            while (d < -180) d += 360;
+            if (fabs(d) > 50) return hook(r, w, fh, out) ? WN_OK : odd(out, "head beside its line");
+        }
+    }
     ang = heading(tip.x - head.x, tip.y - head.y);
     for (i = 0, a = 0; i < w * fh; i++) if (r->im[i] && r->dist[i] < 0) a++;
     if (a * 12 > w * h) return odd(out, "more than one shape");
 
+    if (!o.round && !o.count) {
+        /* the way in and the way out both point at the middle of a ring */
+        hole q = { 0, 0, 0, 0, 0 };
+        int share = open_ring(r, w, fh, H, &q);
+        double ex = heading(tip.x - q.x, tip.y - q.y) - ang;
+        while (ex > 180) ex -= 360;
+        while (ex < -180) ex += 360;
+        if (share >= 55 && fabs(ex) < 35 && s0.y > q.y + q.r && fabs(s0.x - q.x) < .6 * q.r) { o = q; o.round = 1; }
+    }
     if (o.round) {
         double tx = tip.x - o.x, ty = tip.y - o.y;
-        if (sqrt(tx * tx + ty * ty) < 1.25 * o.r) return odd(out, "exit inside the roundabout");
+        if (sqrt(tx * tx + ty * ty) < o.r + 1.8 * stroke) return odd(out, "exit inside the roundabout");
         if (s0.y < o.y + o.r || fabs(s0.x - o.x) > 0.8 * o.r) return odd(out, "way in beside the roundabout");
         out->turn = WN_ROUNDABOUT;
         out->angle = (int)floor(heading(tx, ty) + 0.5);
@@ -497,6 +720,9 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     out->angle = (int)floor(ang + 0.5);
     a = out->angle < 0 ? -out->angle : out->angle;
     if (a <= 20) {
+        /* roads that meet: a second foot as low as the one the way was followed from */
+        for (x = 0; x < w; x++)
+            if (r->im[(bottom - h / 20) * w + x] && fabs(x - s0.x) > 2.5 * stroke) return odd(out, "two ways in");
         if (off > 0.22) out->turn = WN_KEEP_RIGHT;
         else if (off < -0.22) out->turn = WN_KEEP_LEFT;
         else if (off > 0.12 || off < -0.12) return odd(out, "between straight on and keep");
@@ -580,6 +806,13 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                 if (b[j].x1 >= line.x0 || abs(cy - ly) > H * 3 / 2) continue;
                 if (main_i < 0 || b[j].area > b[main_i].area) main_i = j;
             }
+            j = ring_number(&s, b, k, &line, H);
+            if (j) {
+                if (j > 0) snprintf(out->why, sizeof(out->why), "roundabout, exit %d, no direction", j);
+                else snprintf(out->why, sizeof(out->why), "roundabout with a number, no direction");
+                st = WN_ODD_ICON;
+                break;
+            }
             if (main_i < 0) continue;
             ic = b[main_i];
             if (ic.y1 - ic.y0 + 1 < H * 7 / 10 || ic.y1 - ic.y0 + 1 > H * 7 / 2 || ic.x1 - ic.x0 + 1 > H * 7 / 2
@@ -588,7 +821,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                 if (j != main_i && b[j].x1 < line.x0 && abs((b[j].y0 + b[j].y1 - line.y0 - line.y1) / 2) < H * 3 / 2) seen += b[j].area;
             /* the shape alone, one pixel of room around it, and with the dim roads */
             {
-                int bw, bh, low = s.peak * 14 / 100, id = 0, x0 = ic.x0 - H, y0 = ic.y0 - H * 3 / 2, x1 = ic.x1 + H, y1 = ic.y1 + H / 2;
+                int bw, bh, faint, low, id = 0, x0 = ic.x0 - H, y0 = ic.y0 - H * 3 / 2, x1 = ic.x1 + H, y1 = ic.y1 + H / 2;
                 wn_status t;
                 if (x0 < 0) x0 = 0;
                 if (y0 < 0) y0 = 0;
@@ -603,22 +836,28 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                 if (j) continue;
                 bw = x1 - x0 + 1; bh = y1 - y0 + 1;
                 if (bw > ICON_MAX || bh > ICON_MAX) continue;
-                for (y = 0; y < bh; y++)
-                    for (x = 0; x < bw; x++) {
-                        int X = x0 + x, Y = y0 + y, in = X >= r->left[Y] && X <= r->right[Y];
-                        r->low[y * bw + x] = in && contrast(&s, X, Y) > low;
-                    }
                 bw = ic.x1 - ic.x0 + 1; bh = ic.y1 - ic.y0 + 1;
                 out->icon.x = c->x + ic.x0; out->icon.y = c->y + ic.y0; out->icon.w = bw; out->icon.h = bh;
                 /* the dim roads may reach beyond the bright shape: holes are looked for in the wider picture,
                  * so bring the bright shape into the same frame */
-                {
+                /* the dim roads are very faint on some cards: a second look, if the first saw no roundabout */
+                for (faint = 0, t = WN_ODD_ICON; faint < 2; faint++) {
+                    wn_reading was = *out;
+                    wn_status before = t;
                     int fw = x1 - x0 + 1, fh = y1 - y0 + 1;
+                    low = s.peak * (faint ? 3 : 14) / 100;
                     for (y = 0; y < fh; y++)
                         for (x = 0; x < fw; x++)
-                            r->im[y * fw + x] = r->label[(size_t)(y0 + y) * c->w + x0 + x] == id;
+{
+                            int X = x0 + x, Y = y0 + y;
+                            r->im[y * fw + x] = r->label[(size_t)Y * c->w + X] == id;
+                            r->low[y * fw + x] = X >= r->left[Y] && X <= r->right[Y] && contrast(&s, X, Y) > low;
+                        }
                     out->why[0] = 0;
-                    t = seen * 8 > ic.area ? odd(out, "more than one shape") : read_turn(r, fw, fh, ic.y0 - y0, ic.y1 - y0, H, out);
+                    if (chequered(r->im, fw, ic.x0 - x0, ic.y0 - y0, ic.x1 - x0, ic.y1 - y0)) { out->turn = WN_ARRIVE; out->angle = 0; t = WN_OK; }
+                    else t = seen * 8 > ic.area ? odd(out, "more than one shape") : read_turn(r, fw, fh, ic.y0 - y0, ic.y1 - y0, H, out);
+                    if (faint && (t != WN_OK || out->turn != WN_ROUNDABOUT)) { *out = was; t = before; }
+                    if (t == WN_OK && (out->turn == WN_ROUNDABOUT || out->turn == WN_ARRIVE)) break;
                 }
                 if (t == WN_OK || st != WN_ODD_ICON) st = t;
                 if (st == WN_OK) break;

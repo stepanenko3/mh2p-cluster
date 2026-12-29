@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
-    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative]
+    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --more]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -37,6 +37,10 @@ def turn_shape(name, angle=0):
         return f([(-.35, 1), (-.35, .3)] + arc(-.17, .25, .18, -90, 40, 10) + [(.22, .52)]), []
     if name.startswith("uturn"):
         return f([(-.3, 1), (-.3, .32)] + arc(0, .32, .3, -90, 90) + [(.3, .5)]), []
+    if name == "hook":                  # a U-turn whose way in ends above the head
+        return arc(0, .28, .26, 150, -90) + [(-.26, .75)], []
+    if name == "open ring":             # three quarters round, the rest not visible
+        return [(0, 1), (0, .68)] + arc(0, .42, .26, 180, 450, 40) + [(.36, .42)], []
     if name == "roundabout":
         c, r = (0, .42), .26
         # right-hand traffic: in at the bottom (180), counter-clockwise to the exit
@@ -54,7 +58,31 @@ def draw_line(d, pts, w, fill):
         d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=fill)
 
 
-def draw_turn(im, name, angle, x, y, size, ink, dim, rnd):
+def draw_more(im, name, x, y, size, ink, dim, rnd, font):
+    """Shapes seen in real captures that the plain set has not (drawn anew here)."""
+    d = ImageDraw.Draw(im)
+    if name == "flag":                  # a chequered ball with a pin on it
+        r = size * .42
+        ball = Image.new("L", im.size, 0)
+        ImageDraw.Draw(ball).ellipse((x - r, y - r, x + r, y + r), fill=255)
+        chk = Image.new("L", im.size, im.getpixel((int(x), int(y))))
+        c, q = ImageDraw.Draw(chk), r / 2.4
+        for i in range(-4, 4):
+            for j in range(-4, 4):
+                if (i + j) % 2:
+                    c.polygon([(x + (i + u) * q + (j + v) * q * .2, y + (j + v) * q - (i + u) * q * .2)
+                               for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))], fill=ink)
+        im.paste(chk, (0, 0), ball)
+        d.ellipse((x - r, y - r, x + r, y + r), outline=ink, width=int(size * .04))
+        d.ellipse((x + r * .3, y + r * .3, x + r * 1.1, y + r * 1.1), fill=dim)
+    elif name == "number":              # a ring of arcs with the exit's number
+        r, w = size * .36, int(size * .1)
+        for k in range(3):
+            d.arc((x - r, y - r, x + r, y + r), k * 120 + 10, k * 120 + 95, fill=ink, width=w)
+        d.text((x, y), str(rnd.randint(1, 9)), font=fonts(font, 500, int(size * .36)), fill=ink, anchor="mm")
+
+
+def draw_turn(im, name, angle, x, y, size, ink, dim, rnd, open_head=False, swept=False):
     d = ImageDraw.Draw(im)
     way, dims = turn_shape(name, angle)
     w = size * rnd.uniform(.115, .14)
@@ -67,6 +95,18 @@ def draw_turn(im, name, angle, x, y, size, ink, dim, rnd):
     k = math.hypot(x1 - x0, y1 - y0)
     ux, uy = (x1 - x0) / k, (y1 - y0) / k
     hw, hl = size * rnd.uniform(.17, .2), size * rnd.uniform(.24, .28)
+    if open_head:                       # two barbs, as other apps draw it
+        t = (x1 + ux * hl * .6, y1 + uy * hl * .6)
+        draw_line(d, [way[-1], t], w, ink)
+        for q in (-1, 1):
+            draw_line(d, [t, (t[0] - (ux - q * uy) * size * .32, t[1] - (uy + q * ux) * size * .32)], w, ink)
+        return
+    if swept:                           # filled, its barbs drawn back beside the line
+        P = lambda a, b: (x1 + (ux * a - uy * b) * size, y1 + (uy * a + ux * b) * size)
+        head = [P(.2, 0), P(-.06, .24), P(-.1, .2), P(0, .06), P(0, -.06), P(-.1, -.2), P(-.06, -.24)]
+        d.polygon(head, fill=ink)
+        draw_line(d, head + head[:1], w * .3, ink)
+        return
     tri = [(x1 - uy * hw, y1 + ux * hw), (x1 + uy * hw, y1 - ux * hw), (x1 + ux * hl, y1 + uy * hl)]
     d.polygon(tri, fill=ink)
     draw_line(d, tri + tri[:1], w * .3, ink)
@@ -109,11 +149,11 @@ def distance(rnd):
     return "%d" % v, "km", v * 1000
 
 
-def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None):
+def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None, more=None, tall=False):
     """Pastes a card; returns the picture."""
     s = scale or rnd.uniform(.8, 1.25)
     small = rnd.random() < .5
-    cw, ch = int(440 * s), int(108 * s)
+    cw, ch = int(440 * s), int((190 if tall else 108) * s)
     bg, ink, dim = (255, 12, 165) if day_card else (0, 255, 95)
     big = Image.new("L", (cw * SS, ch * SS), bg)
     f = fonts(font, rnd.choice((600, 700)), int(46 * s * SS))
@@ -124,10 +164,15 @@ def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None
         d.text((tx, base), text, font=f, fill=ink, anchor="ls")
         if extra:
             d.text((tx + f.getlength(text) + 12 * s * SS, base), extra, font=f, fill=ink, anchor="ls")
-    if name:
-        draw_turn(big, name, angle, 100 * s * SS, ch * SS * .5, 66 * s * SS, ink, dim, rnd)
+    if tall:                            # the street under the distance
+        d.text((60 * s * SS, 145 * s * SS), "Main Street 12", font=fonts(font, 600, int(36 * s * SS)), fill=ink, anchor="ls")
+    at = (100 * s * SS, 54 * s * SS, 66 * s * SS)
+    if more in ("flag", "number"):
+        draw_more(big, more, *at, ink, dim, rnd, font)
+    elif name:
+        draw_turn(big, name, angle, *at, ink, dim, rnd, more == "open head", more == "swept")
     mask = Image.new("L", big.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big.width - 1, big.height - 1), int(rnd.uniform(.36, .49) * ch * SS), fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big.width - 1, big.height - 1), int(rnd.uniform(.12, .2) * ch * SS if tall else rnd.uniform(.36, .49) * ch * SS), fill=255)
     x, y = rnd.randint(10, W - cw - 10), rnd.randint(8, H - ch - 10)
     # half a pixel off the grid, as a scaled picture is
     shift = Image.new("L", ((cw + 1) * SS, (ch + 1) * SS), bg)
@@ -200,6 +245,7 @@ def main():
     p.add_argument("--count", type=int, default=240); p.add_argument("--seed", type=int, default=1)
     p.add_argument("--light", action="store_true", help="white cards on a day map")
     p.add_argument("--h264", action="store_true"); p.add_argument("--negative", action="store_true")
+    p.add_argument("--more", action="store_true", help="shapes and cards found in real captures")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -208,6 +254,16 @@ def main():
         if a.negative:
             im, kind = negative(rnd, a.font, i)
             truth.append("none|0|0|" + kind)
+        elif a.more:
+            name, angle, more, tall, t = (
+                ("", 0, "flag", False, "arrive"), ("hook", 0, None, False, "uturn_left"),
+                ("open ring", 90, None, False, "roundabout"), ("", 0, "number", False, "none"),
+                ("left", 0, "open head", False, "left"), ("right", 0, "open head", False, "right"),
+                ("right", 0, None, True, "right"), ("roundabout", -90, None, True, "roundabout"),
+                ("left", 0, "swept", False, "left"), ("right", 0, "swept", False, "right"))[i % 10]
+            num, unit, m = distance(rnd)
+            im = card(draw_map(rnd, rnd.random() < .5), rnd, a.font, False, name, angle, num, unit, more=more, tall=tall)
+            truth.append("%s|%d|%d|%s %s|%s" % (t, angle, m, num, unit, more or name))
         else:
             day = a.light or rnd.random() < .5
             name = NAMES[i % len(NAMES)]

@@ -248,6 +248,8 @@ Not run in a car yet (2026-12-29): everything here is from the code and from tes
 
 The state file has two writers then. `dio_cluster.so` keeps it open and writes each record in place (`ftruncate` to 0, then one write), so a `rename` would leave it writing to a file nobody reads. `waze_nav` writes in place as well, in one `pwrite` padded with line feeds, with a marker of its own in the record, looks at the file again right before each write, and writes only while the phone's record says that its app has no guidance; the phone's last record comes back when ours goes. The file is looked at every 10 ms, except while a picture is read, so an app with guidance of its own takes over at once. On a computer the JAR's parser read no mixed record in 19000 reads with both writing.
 
+The reader was also run on real pictures that people had posted publicly (kept out of the repository): the first version read a comma as decimal sign, open arrow heads, the chequered flag, rings that are not closed and the hook-shaped U-turn wrongly or not at all, and `test/make_frames.py --more` draws those shapes anew. Waze also has a roundabout icon that is a ring of arcs around the exit's number, without a direction. The JAR takes a roundabout's arrow from the angle only, so for that icon nothing is shown and the log says `roundabout, exit N, no direction`.
+
 Installer: `waze_turns=1`, `log` or `probe` installs `waze_nav`, `waze_nav.sh` and the marker `waze_turns` holding the mode (`show`, `log`, `probe`); the Persist script starts `waze_nav.sh`. Audi only, with the CarPlay map only. `0` or no line takes all of it out.
 
 ### Turn animation (trial, `turn_animation` in settings.txt)

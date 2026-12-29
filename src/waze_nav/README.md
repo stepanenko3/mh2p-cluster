@@ -24,8 +24,9 @@ Rules it keeps:
 - Nothing is better than something wrong: an icon or a number it is not sure of shows nothing.
 - An app with guidance of its own (Google Maps, Apple Maps) comes first; ours is taken back at once.
 
-Limits: only while the map with the card is in the cockpit. No street, lanes, exit number or arrival time. Waze can
-change its card at any time; then nothing is shown until the reader knows the new one.
+Limits: only while the map with the card is in the cockpit. No street, lanes, exit number or arrival time. Waze draws
+some roundabouts as a ring of arcs with the exit's number and no direction: those show nothing, the log names the exit.
+Waze can change its card at any time; then nothing is shown until the reader knows the new one.
 
 ## Modes
 
@@ -38,7 +39,8 @@ card; `probe` adds the displays and windows of the unit, the time a read takes a
 ```sh
 sh build.sh                    # Docker and the toolchain image, see the file; copies to the ModKit overlay
 sh test.sh                     # filter and state file
-sh test.sh Inter.ttf           # and the reader, on pictures it draws itself (python3 with Pillow, numpy, av)
+sh test.sh Inter.ttf           # and the reader, on pictures it draws itself (python3 with Pillow, numpy, av); the set
+                               # `more` holds shapes that real captures showed the reader had wrong
 python3 test/drive.py WAZE_NAV Inter.ttf [--soak 3600]    # the whole program against a phone that writes as well
 python3 test/jar_parser.py UNIT                            # records read back by the parser of CarPlayClusterIntegration
 ```
