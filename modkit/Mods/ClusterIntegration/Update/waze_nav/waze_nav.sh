@@ -69,7 +69,7 @@ while [[ -f "$MARK" ]]; do
         "$DIR/waze_nav" --cleanup --state="$STATE" 2>/dev/null
         print "waze_nav.sh: start $n, mode $mode" >> "$LOG"
         t0=$SECONDS
-        "$DIR/waze_nav" --mode=$mode --state="$STATE" --log="$LOG" --picture="$KEEP/waze_nav_picture.pgm" >/dev/null 2>&1
+        "$DIR/waze_nav" --mode=$mode --state="$STATE" --log="$LOG" --picture="$KEEP/waze_nav_picture.pgm" >/dev/null 2>> "$LOG"
         rc=$?
         up=$((SECONDS - t0))
         "$DIR/waze_nav" --cleanup --state="$STATE" 2>/dev/null
