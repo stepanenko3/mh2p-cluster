@@ -290,6 +290,7 @@ def main():
     p.add_argument("--light", action="store_true", help="white cards on a day map")
     p.add_argument("--h264", action="store_true"); p.add_argument("--negative", action="store_true")
     p.add_argument("--more", action="store_true", help="shapes and cards found in real captures")
+    p.add_argument("--small", action="store_true", help="a cockpit's small map: cards of 60 to 80 %, also in miles, some dimmed")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -298,6 +299,15 @@ def main():
         if a.negative:
             im, kind = negative(rnd, a.font, i)
             truth.append("none|0|0|" + kind)
+        elif a.small:
+            name = (NAMES + ["number"])[i % (len(NAMES) + 1)]
+            angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + i % 5 if name == "number" else 0
+            num, unit, m = distance(rnd)
+            if rnd.random() < .5: v = rnd.choice((.1, .2, .3, .4, .6, .7, .8, .9, 1.2, 1.5, 2.8, 4.7, 9.5, 11, 34)); num, unit, m = "%g" % v, "mi", int(v * 1609.344 + .5)
+            im = card(draw_map(rnd, rnd.random() < .5), rnd, a.font, False, "" if name == "number" else name, angle, num, unit,
+                      scale=rnd.uniform(.62, .8), more="number" if name == "number" else None)
+            dim = rnd.choice((1, 1, .75, .5)); im = im.point(lambda z: int(z * dim))
+            truth.append("%s|%d|%d|%s %s|%s" % ("exit_number" if name == "number" else name, angle, m, num, unit, name))
         elif a.more:
             name, angle, more, tall, t = (
                 ("", 0, "flag", False, "arrive"), ("hook", 0, None, False, "uturn_left"),

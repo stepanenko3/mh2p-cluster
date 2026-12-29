@@ -18,7 +18,7 @@ $CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
 N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
-gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & wait
+gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & wait
 rc=0
-for d in dark light none more; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
+for d in dark light none more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
 exit $rc

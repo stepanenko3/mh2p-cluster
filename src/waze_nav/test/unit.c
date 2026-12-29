@@ -23,6 +23,8 @@ static int see(wn_turn t, int a, long m, int dt) {
     wn_reading r;
     memset(&r, 0, sizeof(r));
     if (t) { r.status = WN_OK; r.turn = t; r.angle = a; r.meters = m; }
+    else if (m) r.status = WN_NO_TEXT;              /* a card, not readable */
+    if (t || m) { r.card.x = a == -1 ? 900 : 250; r.card.y = 60; r.card.w = 300; r.card.h = 76; }
     now += dt;
     return wn_filter_push(&f, &r, now);
 }
@@ -50,11 +52,31 @@ static void filter_tests(void) {
     id = f.now.id;
     see(WN_ROUNDABOUT, 94, 790, 400); OK(f.now.id == id && f.now.angle == 88, "a wobbling angle");
     /* misses shorter than the hold, then a longer one */
-    for (i = 0; i < 6; i++) see(WN_NONE, 0, 0, 400);
+    for (i = 0; i < 6; i++) see(WN_NONE, 0, 1, 400);
     OK(SHOWS(WN_ROUNDABOUT, 790), "held");
-    for (i = 0; i < 2; i++) see(WN_NONE, 0, 0, 400);
+    for (i = 0; i < 2; i++) see(WN_NONE, 0, 1, 400);
     OK(!f.now.active, "gone after 3 s");
     see(WN_ROUNDABOUT, 90, 780, 400); OK(!f.now.active, "one reading"); see(WN_ROUNDABOUT, 90, 780, 400); OK(f.now.active, "back");
+    /* no card any more: gone with the third look, not before .5 s, whatever else is elsewhere; no look says nothing */
+    see(WN_NONE, 0, 0, 400); see(WN_NONE, -1, 1, 200); OK(f.now.active, "two looks"); see(WN_NONE, 0, 0, 200); OK(!f.now.active, "card gone");
+    see(WN_LEFT, 0, 500, 400); see(WN_LEFT, 0, 500, 200); see(WN_NONE, 0, 0, 400); see(WN_NONE, 0, 0, 200); see(WN_LEFT, 0, 490, 200);
+    see(WN_NONE, 0, 0, 400); see(WN_NONE, 0, 0, 200); OK(SHOWS(WN_LEFT, 490), "a blink"); wn_filter_push(&f, NULL, now += 200); OK(f.now.active, "no picture");
+    for (i = 0; i < 3; i++) see(WN_NONE, 0, 0, 100);
+    OK(!f.now.active, "gone for good");
+    /* the next card, its turn unknown: farther away it ends the old one, nearer it may be the old one misread */
+    see(WN_LEFT, 0, 80, 400); see(WN_LEFT, 0, 80, 200);
+    for (i = 0; i < 5; i++) { wn_reading r; memset(&r, 0, sizeof(r)); r.status = WN_ODD_ICON; r.meters = 70; r.card.x = 250; r.card.y = 60; r.card.w = 300; r.card.h = 76; wn_filter_push(&f, &r, now += 200); }
+    OK(SHOWS(WN_LEFT, 80), "an unknown turn, the way fits");
+    for (i = 0; i < 3; i++) { wn_reading r; memset(&r, 0, sizeof(r)); r.status = WN_ODD_ICON; r.meters = 60; r.card.x = 250; r.card.y = 60; r.card.w = 300; r.card.h = 76; wn_filter_push(&f, &r, now += 200); }
+    OK(!f.now.active, "an unknown turn that stays");
+    see(WN_LEFT, 0, 80, 400); see(WN_LEFT, 0, 80, 200);
+    for (i = 0; i < 3; i++) { wn_reading r; memset(&r, 0, sizeof(r)); r.status = WN_ODD_ICON; r.meters = 420; r.card.x = 250; r.card.y = 60; r.card.w = 300; r.card.h = 76; wn_filter_push(&f, &r, now += 200); }
+    OK(!f.now.active, "an unknown turn farther away");
+    /* the slanted arrow read as a fork, then as a slight turn, is one turn */
+    wn_filter_reset(&f); see(WN_KEEP_RIGHT, 0, 300, 400); see(WN_SLIGHT_RIGHT, 0, 290, 400); OK(f.now.active, "fork and slight turn agree"); id = f.now.id;
+    for (i = 0; i < 8; i++) see(i % 2 ? WN_SLIGHT_RIGHT : WN_KEEP_RIGHT, 0, 280 - 10 * i, 400);
+    OK(SHOWS(WN_SLIGHT_RIGHT, 210) && f.now.id == id, "and stay one"); see(WN_KEEP_LEFT, 0, 200, 400); OK(f.now.turn == WN_SLIGHT_RIGHT, "the other side does not");
+    wn_filter_reset(&f); see(WN_ROUNDABOUT, 90, 780, 400); see(WN_ROUNDABOUT, 90, 780, 400);
     /* changing nonsense never shows, and takes the old one away */
     for (i = 0; i < 40; i++) see((wn_turn)(1 + (i * 5) % 11), 0, 100 + (i * 37) % 900, 400);
     OK(!f.now.active, "nonsense shows nothing");

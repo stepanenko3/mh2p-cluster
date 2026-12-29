@@ -13,7 +13,7 @@ display 2 (cockpit picture) -> card -> arrow + distance -> filter -> /tmp/cluste
 | File | |
 |---|---|
 | `wn_reader.c` | finds the card in the picture, reads arrow and distance (m, km, ft, mi), says why when it cannot |
-| `wn_filter.c` | two equal readings before a turn shows; the distance does not jump up; gone after 3 s without a card |
+| `wn_filter.c` | two equal readings before a turn shows; the distance does not jump up; gone after three looks (0.5 s at least) without a card, 1.5 s with an unknown turn on it, or 3 s with one that cannot be read |
 | `wn_state.c` | reads and writes the state file next to `dio_cluster.so`, which keeps it open: in place, in one write, marked as ours |
 | `source_screen.c` | the picture on the unit (`screen_read_display`, read only); `source_file.c` the same from files |
 | `waze_nav.sh` | starts it at boot, starts it again (10 times at most), keeps the log |
@@ -61,14 +61,16 @@ and hands the state file to the JAR's own parser, so the score is of what the bo
 cc -std=gnu99 -O2 test/sim/pack.c wn_shot.c wn_reader.c -o pack -lm
 cc -std=gnu99 -O2 -DWN_SIM main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c test/sim/sim.c test/sim/play.c -o sim -lm
 python3 test/sim/make_drive.py DRIVES Inter.ttf pack       # draws the drives
-python3 test/sim/run.py DRIVES OUT sim                     # every drive with 14 faults, clock as fast as it goes
+python3 test/sim/run.py DRIVES OUT sim                     # every drive with 17 faults, clock as fast as it goes
 python3 test/sim/run.py DRIVES OUT2 sim --real --same=OUT  # the same on the real clock
 sh test/sim/qnx.sh OUT SERIAL PARTS twins.clean            # the car's own binary in QNX 6.5 under QEMU
 ```
 
 `-DWN_SIM` changes the clock and writes the readings down; without it `main.c` compiles to the same program as before.
 Faults: card gone, pictures dropped, late or standing still, slow or failing reads, black screen, a call, Google Maps and
-back, a restart, a disconnect. `OUT/report.html` shows a drive with its time line; its head-up display is an imitation.
+back, a restart, a disconnect. `make_drive.py ... s17` draws three minutes with everything (town, motorway, jams, tunnels, other cards of Waze's over this one, a card that moves, jumps of the distance), `r17` the random drive number 17 (any turn, size, place and form of
+the card, metres or miles), `run.py --faults=clean,mix1,mix2` puts several faults one after another at random times.
+`OUT/report.html` shows a drive with its time line; its head-up display is an imitation.
 
 GPL-3.0-or-later, a program of its own like `maneuver_render`. `wn_glyphs.h` is drawn from the Inter font (SIL OFL 1.1).
 No picture of a car or a phone is part of the repository; the tests draw their own.

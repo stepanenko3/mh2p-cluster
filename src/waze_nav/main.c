@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -32,6 +33,12 @@ static volatile sig_atomic_t g_stop;
 static void on_stop(int s) { (void)s; g_stop = 1; }
 /* A read that hangs: leave; waze_nav.sh takes our record back and starts anew. */
 static void on_alarm(int s) { (void)s; _exit(75); }
+
+/* The app's name as the phone gives it. */
+static int is_waze(const char *app) {
+    for (; *app; app++) if (!strncasecmp(app, "waze", 4)) return 1;
+    return 0;
+}
 
 #ifdef WN_SIM
 #include "test/sim/sim.h"           /* the simulator's clock, for tests on a computer */
@@ -64,7 +71,7 @@ int main(int argc, char **argv) {
     const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
     const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *v;
     wn_rect area = { 0, 0, 0, 0 };
-    int cleanup = 0, every = 400, seconds = 0, tick = 10, i, show, probe;
+    int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, tick = 10, i, show, probe;
     wn_source *source = NULL;
     wn_reader *reader = NULL;
     wn_filter filter;
@@ -72,7 +79,7 @@ int main(int argc, char **argv) {
     static wn_shots shots;
     wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
     wn_reading rd, last_rd;
-    long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
+    long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, busy_at = 0, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
     long frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
@@ -111,6 +118,7 @@ int main(int argc, char **argv) {
     memset(&last_rd, 0, sizeof(last_rd));
     memset(&put, 0, sizeof(put));
     if (shots_dir && !show) wn_shots_open(&shots, shots_dir);
+    pace = every;
     start = now_ms();
     next_report = start + 60000;
     cpu0 = clock();
@@ -139,7 +147,9 @@ int main(int argc, char **argv) {
         }
         prev_st = st;
 
-        /* May we show at all? The phone's app must have been one without turns for 3 s. */
+        /* May we show at all? Not within a second of another app's guidance. A phone that does not say its app is Waze
+         * must have been without turns for 3 s: another one may be about to guide. The picture is looked at right away. */
+        if (st == WN_ST_BUSY) busy_at = t;
         if (st == WN_ST_FREE || st == WN_ST_OURS) { if (free_since < 0) free_since = t; }
         else if (st != WN_ST_NONE || !alive) free_since = -1;
         if (!alive || free_since < 0) {
@@ -148,9 +158,13 @@ int main(int argc, char **argv) {
             mine = 0;
         }
 
-        if (t >= next_frame && alive && (probe || (free_since >= 0 && t - free_since >= 3000))) {
+        may = alive && free_since >= 0 && t - free_since >= (is_waze(state.app) ? 0 : 3000) && (!busy_at || t - busy_at >= 1000);
+        if (may && !might && filter.now.active) changed = 1;
+        might = may;
+
+        if (t >= next_frame && alive && (probe || free_since >= 0)) {
             wn_image im;
-            next_frame = t + every;
+            next_frame = t + pace;
             if (!source && t >= tries) {
                 tries = t + 30000;
                 source = wn_source_open(src, &area, g_log);
@@ -160,11 +174,14 @@ int main(int argc, char **argv) {
                 long long a = now_ms(), b;
                 if (!reader) reader = wn_reader_new(im.w, im.h);
                 if (!reader) { LOG("no memory"); break; }
-                wn_reader_ways(reader, 3);
+                wn_reader_ways(reader, filter.now.active ? 4 : 3);      /* all of them within the looks it takes to call a card gone */
                 wn_read(reader, &im, &rd);
                 b = now_ms();
                 read_ms += a - t; find_ms += b - a; frames++;
                 if (b - t > slowest) slowest = b - t;
+                /* a tenth of one core at most, so 5 looks a second only where one takes 20 ms or less */
+                cost = cost < 0 ? (int)(b - t) : (cost * 7 + (int)(b - t) + 4) / 8;
+                pace = probe || cost * 10 > every ? every : cost * 10 < 200 ? (every < 200 ? every : 200) : cost * 10;
                 if (rd.status == WN_OK) oks++;
                 if (rd.status != last_rd.status || rd.turn != last_rd.turn || rd.meters != last_rd.meters)
                     LOG("read: %s%s%s, %s, card %d,%d %dx%d%s%s", wn_status_name(rd.status), rd.turn ? " " : "",
@@ -179,6 +196,9 @@ int main(int argc, char **argv) {
                 if (shots_dir && !show) wn_shots_look(&shots, &im, &rd, t, g_log);
                 last_rd = rd;
                 if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
+                /* a turn seen for the first time, or its card gone: the look that confirms it comes sooner */
+                if (filter.gone) next_frame = t + (pace < 200 ? pace / 2 : 100);
+                else if (filter.cand.count) next_frame = t + pace / 2;
                 /* after the first pictures: whatever happens in here, those are logged */
                 if (probe && frames >= 20 && !reported++) { alarm(20); wn_source_report(source, g_log); }
                 /* what the other displays show: right after that, then every two minutes */
@@ -193,18 +213,17 @@ int main(int argc, char **argv) {
                     }
                 }
             } else if (source) {
-                memset(&rd, 0, sizeof(rd));
                 if (!fails++) LOG("the display could not be read");
-                if (wn_filter_push(&filter, &rd, t)) changed = 1;
+                if (wn_filter_push(&filter, NULL, t)) changed = 1;
             }
         }
-        if (changed) {
+        if (changed && (may || !filter.now.active)) {
             if (filter.now.active) LOG("%s #%d: %s %d, %ld m", show ? "show" : "would show", filter.now.id,
                                        wn_turn_name(filter.now.turn), filter.now.angle, filter.now.meters);
             else LOG("%s nothing", show ? "show" : "would show");
         }
 
-        if (show && alive && free_since >= 0) {
+        if (show && may) {
             st = wn_state_poll(&state);                 /* again, right before writing */
             if (filter.now.active && (st == WN_ST_FREE || (st == WN_ST_OURS && (!mine || !same(&put, &filter.now))))) {
                 if (st == WN_ST_FREE && mine) lost++;

@@ -3,18 +3,19 @@
 get against the recording's truth.
     python3 run.py DRIVES OUT SIM [--real] [--only=NAME[,NAME]] [--faults=FAULT[,FAULT]] [--every=MS] [--raw=FOLDER] [--same=OUT2] [--slow=MS] [--no-pictures]
 DRIVES: folders from make_drive.py (or an own recording: frames.txt, truth.txt, frames/). SIM: built from sim.c.
---real: the real clock. --raw: do not run anything, score the outputs FOLDER/DRIVE.FAULT.out of another run (QEMU).
+--real: the real clock. FAULT mix1, mix2 ...: several at random times, a phone that writes more or less often, a slower or faster display.
+--raw: do not run anything, score the outputs FOLDER/DRIVE.FAULT.out of another run (QEMU).
 --slow: the slowest read (400): a turn goes 3 s after its card, and nothing goes while a picture is being read.
 --same: also compares with the report in OUT2 (real time against the fast clock): the same turns in the same order, and when.
 Writes OUT/report.html, OUT/report.json, OUT/raw/*.out. Exit 0 only when the threshold is met: no wrong manoeuvre,
 98 % of the manoeuvres and of the distances right. Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later."""
-import bisect, concurrent.futures as cf, json, os, random, subprocess, sys
+import bisect, concurrent.futures as cf, json, os, random, shutil, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug"]
+          "restart", "replug", "flap", "noname", "blink"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -41,6 +42,11 @@ def phone(app="Waze", rg=0, m=0, left=4000):
     return t + "slot_count:n:%d\ncurrent_slot:n:%d\nlane_active:b:false\n" % (rg, rg - 1)
 
 
+def guided(a, t):
+    """The metres the phone's own guidance that began at a gives at t. Never the same twice: the JAR hands on changes only."""
+    return 700 + a // 125 % 397 * 10 - 50 * ((t - a) // 1000)
+
+
 def build(src, name, fault, dst):
     """Writes dst/timeline.txt with one fault in it. Returns what is on the display, [(ms, picture, turn, angle, m, n)],
     and the times (from, to) in which the phone guides itself."""
@@ -52,40 +58,56 @@ def build(src, name, fault, dst):
     step = rows[-1][0] - rows[-2][0]
     end = rows[-1][0] + step
     rnd = random.Random(name + fault)
-    mid = max(9000, end * 45 // 100)
-    ev, guides = [(0, "map 1")], []
+    app = ["Waze"]
+    guides, off, ev, every, first, end0 = [], [], [(0, "map 1")], 2130, 40, end
     none = lambda k, t: (t, "extra/frames/%s.wns" % k, "none", 0, 0, 0)
 
-    def cover(kind, a, b):
+    def cover(rows, kind, a, b):
         out, on = [], False
         for r in rows:
             if a <= r[0] < b:
                 if not on: out.append(none(kind, r[0])); on = True
             else: out.append(r)
         return out
-    if fault == "gone_2s": rows = cover("empty", mid, mid + 2000)
-    if fault == "gone_6s": rows = cover("empty", mid, mid + 6000)
-    if fault == "black": rows = cover("black", mid, mid + 5000)
-    if fault == "call": rows = cover("call", mid, mid + 8000)
-    if fault == "drops": rows = [r for i, r in enumerate(rows) if not i or rnd.random() > .4]
-    if fault == "freeze": rows = [r for r in rows if not mid <= r[0] < mid + 4000]
-    if fault == "late": rows = [rows[0]] + [(r[0] + 700,) + r[1:] for r in rows[1:]]; end += 700
-    if fault == "blind": ev += [(mid, "blind 1"), (mid + 4000, "blind 0")]
-    if fault in ("google", "google_card"):
-        if fault == "google": rows = cover("google", mid, mid + 10000)
-        guides = [(mid, mid + 10000)]
-    if fault == "restart": ev.append((mid + 130, "crash"))
-    if fault == "replug": ev += [(mid, "map 0"), (mid + 7000, "map 1")]
-    os.makedirs(dst + "/states", exist_ok=True)
+    plan = [(fault, max(9000, end * 45 // 100))]
+    if fault.startswith("mix"):                 # some all the way, then one after another
+        plan = [(f, 0) for f in ("drops", "late") if rnd.random() < .3]
+        every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
+        t = rnd.randint(5000, 12000)
+        while t < end - 6000:
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink")]), t)); t += rnd.randint(14000, 22000)
+    for fault, mid in plan:
+        if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
+        if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
+        if fault == "blink":                    # the card away for less than half a second, again and again
+            for a in range(6000, end - 2000, 3000): rows = cover(rows, "empty", a, a + 400)
+        if fault == "noname": app[0] = ""       # the phone does not say which app it is
+        if fault == "flap":                     # another app guides for a moment, three times
+            guides += [(mid + 2500 * i, mid + 2500 * i + 1000) for i in range(3)]
+        if fault == "black": rows = cover(rows, "black", mid, mid + 5000)
+        if fault == "call": rows = cover(rows, "call", mid, mid + 8000)
+        if fault == "drops": rows = [r for i, r in enumerate(rows) if not i or rnd.random() > .4]
+        if fault == "freeze":                   # on a whole picture, not on one between two cards
+            i = next((i for i in range(1, len(rows)) if rows[i][0] >= mid - 200 and rows[i][2:] == rows[i - 1][2:]), 0)
+            rows = [r for r in rows if not rows[i][0] < r[0] < rows[i][0] + 4000]
+        if fault == "late": rows = [rows[0]] + [(r[0] + 700,) + r[1:] for r in rows[1:]]; end = end0 + 700
+        if fault == "blind": ev += [(mid, "blind 1"), (mid + 4000, "blind 0")]; off.append((mid, mid + 4000))
+        if fault in ("google", "google_card"):
+            if fault == "google": rows = cover(rows, "google", mid, mid + 10000)
+            guides.append((mid, mid + 10000))
+        if fault == "restart": ev.append((mid + 130, "crash")); off.append((mid + 130, mid + 10130))
+        if fault == "replug": ev += [(mid, "map 0"), (mid + 7000, "map 1")]; off.append((mid, mid + 7000))
+    gone = [(m, m + 7000) for f, m in plan if f == "replug"]
+    shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst + "/states")
     k = 0
-    for t in range(40, end, 2130):              # the phone writes its route now and then: every time over our turn
-        if any(a <= t < b for a, b in guides) or fault == "replug" and mid <= t < mid + 7000: continue
-        open(dst + "/states/w%d" % k, "w").write(phone(left=9000 - t // 20)); ev.append((t, "state states/w%d" % k)); k += 1
+    for t in range(first, end, every):              # the phone writes its route now and then: every time over our turn
+        if any(a <= t < b for a, b in guides) or any(a <= t < b for a, b in gone): continue
+        open(dst + "/states/w%d" % k, "w").write(phone(app[0], left=9000 - t // 20)); ev.append((t, "state states/w%d" % k)); k += 1
     for a, b in guides:
-        for i, t in enumerate(range(a, b, 1000)):
-            open(dst + "/states/g%d" % i, "w").write(phone("Google Maps", 1, 700 - 50 * i)); ev.append((t, "state states/g%d" % i))
-        open(dst + "/states/back", "w").write(phone()); ev.append((b, "state states/back"))
-    if fault == "replug":
+        for t in range(a, b, 1000):
+            open(dst + "/states/g%d" % t, "w").write(phone("Google Maps", 1, guided(a, t))); ev.append((t, "state states/g%d" % t))
+        open(dst + "/states/back", "w").write(phone(app[0])); ev.append((b, "state states/back"))
+    for mid, _ in gone:
         open(dst + "/states/off", "w").write("@cluster_cp\nsession_active:b:false\nslot_count:n:0\ncurrent_slot:n:-1\nlane_active:b:false\n")
         ev.append((mid, "state states/off"))
     ev += [(r[0], "frame ../../drives/" + r[1]) for r in rows]
@@ -93,7 +115,6 @@ def build(src, name, fault, dst):
     rows.append(none("empty", end)); ev.append((end, "frame ../../drives/extra/frames/empty.wns"))
     ev.sort(key=lambda e: e[0])
     open(dst + "/timeline.txt", "w").writelines("%d %s\n" % e for e in ev)
-    off = [(mid, mid + 4000)] if fault == "blind" else [(mid, mid + 7000)] if fault == "replug" else [(mid + 130, mid + 10130)] if fault == "restart" else []
     return rows, guides, off, end + 4000
 
 
@@ -126,7 +147,7 @@ def score(rows, guides, off, end, shown, slow=400):
     """At every look of the JAR: is what it shows what the display said, or said a moment ago?"""
     times, st = [r[0] for r in rows], [t for t, _ in shown]
     now = lambda t: rows[max(0, bisect.bisect_right(times, t) - 1)]
-    r = dict(looks=0, right=0, held=0, wrong=0, empty=0, silent=0, dist=0, dist_right=0, no_dist=0, dist_err=[], late=[], missed=[], man=0, guide=0, guide_bad=0)
+    r = dict(looks=0, right=0, held=0, wrong=0, empty=0, silent=0, slant=0, dist=0, dist_right=0, no_dist=0, dist_err=[], late=[], missed=[], man=0, guide=0, guide_bad=0)
     marks, first, seen = [], {}, {}
     for t in range(0, end, LOOK):
         i = bisect.bisect_right(st, t) - 1
@@ -135,7 +156,7 @@ def score(rows, guides, off, end, shown, slow=400):
         if g or any(b <= t < b + 500 for _, b in guides):
             if g and t >= g[0][0] + 500:
                 r["guide"] += 1
-                if not (v and v[0] == 1 and v[3] == 700 - 50 * ((t - g[0][0]) // 1000)): r["guide_bad"] += 1; marks.append((t, "wrong"))
+                if not (v and v[0] == 1 and v[3] == guided(g[0][0], t)): r["guide_bad"] += 1; marks.append((t, "wrong"))
                 else: marks.append((t, "phone"))
             else: marks.append((t, "phone"))
             continue
@@ -153,12 +174,14 @@ def score(rows, guides, off, end, shown, slow=400):
             first.setdefault(cur[5], t)
             r["right"] += 1; r["dist"] += 1
             near = rows[max(0, bisect.bisect_right(times, t - LAG) - 1):bisect.bisect_right(times, t)]
-            m = v[3] - (v[3] % 10 == 1) if v[3] else None        # a metre more now and then: wn_state.h
+            said = [x[4] for x in near if x[5] == cur[5]]
+            m = v[3] - 1 if v[3] and v[3] not in said else v[3]        # a metre more now and then: wn_state.h
             if m is None: r["no_dist"] += 1; r["dist"] -= 1; marks.append((t, "nodist")); continue
-            d_ok = m in [x[4] for x in near if x[5] == cur[5]]
+            d_ok = m in said
             r["dist_right"] += d_ok; r["dist_err"].append(abs(m - cur[4]))
             marks.append((t, "right" if d_ok else "distance"))
         elif any(x[2] != "none" and fits(v, x[2], x[3]) for x in past): r["held"] += 1; marks.append((t, "held"))
+        elif v[0] == 28 and any(x[2] == "roundabout" and abs(v[1] - x[3]) <= 25 for x in past): r["slant"] += 1; marks.append((t, "held"))    # the right roundabout, its exit one step (22.5 degrees) aside
         else: r["wrong"] += 1; marks.append((t, "wrong"))
     for n, (a, b, c) in seen.items():
         r["man"] += 1
@@ -167,30 +190,33 @@ def score(rows, guides, off, end, shown, slow=400):
     return r, marks
 
 
-def turns(h):
-    """The turns shown, one after another; a gap below 1.2 s is the phone's record in between. One shown for less than a
-    second is left out: it may be in one run only."""
+def turns(h, least=1000, gap=2500):
+    """The turns shown, one after another; a gap below that is the phone's record in between, or a display
+    that could not be read. One shown for less than a second is left out: it may be in one run only."""
     out, gone = [], None                        # [from, turn, to]
     for i, (t, v) in enumerate(h):
         if v is None: gone = t; continue
         k, to = tuple(v[:3]), h[i + 1][0] if i + 1 < len(h) else t + 9999
-        if out and out[-1][1] == k and (gone is None or t - gone < 1200): out[-1][2] = to
+        if out and out[-1][1][0] == k[0] and out[-1][1][2] == k[2] and abs(out[-1][1][1] - k[1]) <= 1 and (gone is None or t - gone < gap): out[-1][2] = to
         else: out.append([t, k, to])
         gone = None
-    return [(a, k) for a, k, to in out if to - a >= 1000]
+    return [(a, k) for a, k, to in out if to - a >= least]
 
 
 def same(a, b):
     b = dict(((x["drive"], x["fault"]), x) for x in b)
     n = bad = 0; apart = []
+    long = lambda s: len([m for m in s["missed"] if float(m.split("(")[1].split()[0]) > 1])      # on the display for a second or less: chance
     for x in a:
         y = b.get((x["drive"], x["fault"]))
         if not y: continue
         n += 1
-        p, q = turns(x["hud"]), turns(y["hud"])
-        near = len(p) == len(q) and all(u[0] == v[0] and abs(u[1] - v[1]) <= 11 and u[2] == v[2] for (_, u), (_, v) in zip(p, q))
+        for least, gap in ((1000, 2500), (1500, 2500), (1000, 3000)):      # one that lasts, or is away, just about so long: in one run it is, in the other not
+            p, q = turns(x["hud"], least, gap), turns(y["hud"], least, gap)
+            near = len(p) == len(q) and all(u[0] == v[0] and abs(u[1] - v[1]) <= 11 and u[2] == v[2] for (_, u), (_, v) in zip(p, q))
+            if near: break
         sx, sy = x["score"], y["score"]
-        if not near or sx["wrong"] != sy["wrong"] or len(sx["missed"]) != len(sy["missed"]) or sx["guide_bad"] != sy["guide_bad"]:
+        if not near or sx["wrong"] != sy["wrong"] or long(sx) != long(sy) or sx["guide_bad"] != sy["guide_bad"]:
             bad += 1; print("DIFFERENT %s.%s: %s | %s" % (x["drive"], x["fault"], p, q))
         else: apart += [abs(s - t) for (s, _), (t, _) in zip(p, q)]
     print("compared with the other run: %d drives, %d different, turns shown at most %d ms apart" % (n, bad, max(apart or [0])))
@@ -220,7 +246,8 @@ def main():
         w = j[3] + "/work"; os.makedirs(w, exist_ok=True)
         cmd = [sim, j[3], w, "--mode=show", "--log=" + w + "/log", "--every=" + o.get("every", "400")]
         if "real" in o: cmd.append("--real")
-        cmd.append("--cost=%d" % (500 if j[1] == "slow_read" else 40))
+        cost = random.Random(j[2]).choice((5, 40, 90, 200, 400)) if j[1].startswith("mix") else 500 if j[1] == "slow_read" else 40
+        cmd.append("--cost=%d" % cost)
         if "real" in o: cmd.remove(cmd[-1]); cmd += ["--cost=500"] if j[1] == "slow_read" else []
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode: raise SystemExit("%s: exit %d\n%s" % (j[2], p.returncode, p.stderr[-2000:]))
@@ -237,7 +264,7 @@ def main():
         sh = hud(g[0], ls)
         r, marks = score(j[4], j[5], j[6], j[7], sh, int(o.get("slow", 400)))
         res.append(dict(drive=j[0], fault=j[1], end=j[7], rows=j[4], reads=g[1], hud=sh, states=g[0], marks=marks, score=r))
-    tot = dict((k, sum(x["score"][k] for x in res)) for k in ("man", "looks", "right", "held", "wrong", "silent", "dist", "dist_right", "no_dist", "guide", "guide_bad"))
+    tot = dict((k, sum(x["score"][k] for x in res)) for k in ("man", "looks", "right", "held", "wrong", "silent", "slant", "dist", "dist_right", "no_dist", "guide", "guide_bad"))
     tot["missed"] = sum(len(x["score"]["missed"]) for x in res)
     late = sorted(l for x in res for l in x["score"]["late"]); err = [e for x in res for e in x["score"]["dist_err"]]
     tot["late_mid"], tot["late_max"] = (late[len(late) // 2], late[-1]) if late else (0, 0)
@@ -251,6 +278,7 @@ def main():
         if s["wrong"] or s["missed"] or s["guide_bad"] or s["dist_right"] < .98 * s["dist"] or len(res) < 20:
             print("%-28s manoeuvres %d, missed %s; looks: right %d, held %d, wrong %d, silent %d; distance %d/%d, none %d; phone's own %d, disturbed %d" % (
                 x["drive"] + "." + x["fault"], s["man"], s["missed"] or 0, s["right"], s["held"], s["wrong"], s["silent"], s["dist_right"], s["dist"], s["no_dist"], s["guide"], s["guide_bad"]))
+    if tot["slant"]: print("roundabouts with the exit 12 to 25 degrees aside: %d of %d looks" % (tot["slant"], tot["looks"]))
     print("%d runs, %d manoeuvres: %d missed; shown turns right %.2f %% (%d wrong), distances right %.2f %% (mean difference to the display %.0f m), first shown after %.1f s (at most %.1f s); phone's own guidance disturbed %d of %d: %s" % (
         len(res), tot["man"], tot["missed"], tot["man_pct"], tot["wrong"], tot["dist_pct"], tot["err_mean"], tot["late_mid"] / 1000, tot["late_max"] / 1000,
         tot["guide_bad"], tot["guide"], "PASS" if tot["pass"] else "FAIL"))

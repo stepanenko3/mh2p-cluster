@@ -301,10 +301,13 @@ static int likeness(const int *a, const unsigned char *t) {
     return d <= 0 ? 0 : (int)(1000.0 * (sab - sa * sb / n) / sqrt(d));
 }
 
-/* What the blob reads as, or NULL. height, drop: of a digit's height, percent. */
+/* What the blob reads as, or NULL. height, drop: of a digit's height, percent. digit: 0 a unit's letters, 1 a digit,
+ * IN_RING one a dozen pixels high in a ring: less alike, so it has to be far ahead of any other instead. */
+#define IN_RING 2
 static const char *glyph(const sheet *s, const blob *b, int height, int drop, int digit) {
     int px[WN_GW * WN_GH], i, best = -1, sb = 0, second = 0;
-    int w = b->x1 - b->x0 + 1, h = b->y1 - b->y0 + 1, aspect = 100 * w / h;
+    int w = b->x1 - b->x0 + 1, h = b->y1 - b->y0 + 1, aspect = 100 * w / h, ring = digit == IN_RING;
+    digit = digit != 0;
     shrink(s, b, px);
     for (i = 0; i < WN_GLYPHS; i++) {
         const wn_glyph *g = &wn_glyphs[i];
@@ -317,6 +320,7 @@ static const char *glyph(const sheet *s, const blob *b, int height, int drop, in
         else if (v > sb) { second = sb; sb = v; best = i; }
         else if (v > second) second = v;
     }
+    if (ring && sb >= 700 && sb - second >= 120) return wn_glyphs[best].text;
     if (best < 0 || sb < (digit ? 800 : 760) || sb - second < 30) return NULL;
     return wn_glyphs[best].text;
 }
@@ -344,6 +348,15 @@ static int value_of(const char *num, const char *unit, long *meters) {
     return 1;
 }
 
+/* An i by its make: a narrow stem and a dot of the same width right above it. A few pixels wide it is all edge, and says
+ * little as a picture. H: a digit's height. */
+static int letter_i(const blob *p, const blob *q, int H) {
+    const blob *dot = p->y0 < q->y0 ? p : q, *stem = dot == p ? q : p;
+    int w = stem->x1 - stem->x0 + 1, h = stem->y1 - stem->y0 + 1, dw = dot->x1 - dot->x0 + 1, dh = dot->y1 - dot->y0 + 1;
+    return w * 100 <= H * 28 && h * 100 >= H * 60 && h * 100 <= H * 85 && dh * 100 <= H * 32 && dh * 2 >= dw
+        && abs(dw - w) * 100 <= H * 10 + 100 && abs(dot->x0 + dot->x1 - stem->x0 - stem->x1) * 100 <= H * 12 + 100;
+}
+
 /* Reads a line that starts at b[i]; b is sorted by x. */
 static int read_line(const sheet *s, const blob *b, int n, int i, wn_reading *out, blob *line) {
     char num[8] = "", unit[8] = "";
@@ -351,7 +364,7 @@ static int read_line(const sheet *s, const blob *b, int n, int i, wn_reading *ou
     *line = b[i];
     for (k = i; k < n; k++) {
         blob c = b[k];
-        int h, dot = 0, j;
+        int h, dot = 0, j, is_i = 0;
         const char *t;
         if (c.y1 < top - H / 3 || c.y0 > base + H / 3) continue;        /* another line */
         if (c.x0 - end > H * 13 / 10) {
@@ -361,6 +374,7 @@ static int read_line(const sheet *s, const blob *b, int n, int i, wn_reading *ou
         /* an i's dot belongs to what is below it */
         for (j = k + 1; j < n && b[j].x0 <= c.x1 + 1; j++)
             if (b[j].x1 <= c.x1 + 2 && (b[j].y1 < c.y0 || c.y1 < b[j].y0) && b[j].y0 >= top - H / 3 && b[j].y1 <= base + H / 6) {
+                is_i = !dot && letter_i(&c, &b[j], H);
                 if (b[j].y0 < c.y0) c.y0 = b[j].y0;
                 if (b[j].y1 > c.y1) c.y1 = b[j].y1;
                 if (b[j].x1 > c.x1) c.x1 = b[j].x1;
@@ -376,7 +390,8 @@ static int read_line(const sheet *s, const blob *b, int n, int i, wn_reading *ou
             if (++digits > 4) return 0;
             strcat(num, t);
         } else {
-            t = glyph(s, &c, 100 * h / H, 100 * (c.y1 - base) / H, 0);
+            t = is_i && h * 100 >= H * 83 && h * 100 <= H * 115 && abs(c.y1 - base) * 100 <= H * 12 ? "i"
+                : glyph(s, &c, 100 * h / H, 100 * (c.y1 - base) / H, 0);
             if (!t || !digits || strlen(unit) + strlen(t) > 2) return 0;
             strcat(unit, t);
             letters++;
@@ -429,6 +444,21 @@ static int walk(wn_reader *r, int w, int h, int at) {
     return far;
 }
 
+/* The most pixels on two pixels of way, in the last part of the way, and where that is. */
+static int widest_part(const wn_reader *r, int w, int h, int far, int stroke, int *where) {
+    int n[ICON_MAX * 4 + 8], last = far - stroke * 12, i, a, k, most = 0;
+    if (last < stroke * 3) last = stroke * 3;
+    if (last < far - ICON_MAX * 4) last = far - ICON_MAX * 4;
+    memset(n, 0, sizeof(n));                            /* n[k]: pixels k before the end */
+    for (i = 0; i < w * h; i++) if (r->dist[i] >= last - 2) n[far - r->dist[i]]++;
+    for (a = far - 3; a > last; a--) {
+        int sum = 0;
+        for (k = a - 3; k <= a + 2; k++) sum += n[far - k];
+        if (sum > most) { most = sum; *where = a; }
+    }
+    return most;
+}
+
 typedef struct { double x, y, r; int count, round; } hole;
 
 /* The holes of r->low: how many of some size, and the largest. */
@@ -473,6 +503,21 @@ static hole holes(wn_reader *r, int w, int h, int H) {
         }
 #undef PUSH
     return out;
+}
+
+#define ROAD 80                         /* 95 and more in all pictures, 55 the noise that was read as a ring */
+/* How much of the road around a hole is there, in percent: a ring's is as wide as the line, on all sides. Noise that
+ * closes a bow is a string of specks. */
+static int road_round(const wn_reader *r, int w, int h, const hole *o, int stroke) {
+    int k, i, all = 0, on = 0;
+    for (k = 0; k < 32; k++)
+        for (i = 1; i <= 3; i++) {
+            double l = o->r + stroke * i / 4.0;
+            int x = (int)(o->x + l * sin(k * PI / 16) + .5), y = (int)(o->y - l * cos(k * PI / 16) + .5);
+            all++;
+            if (x >= 0 && y >= 0 && x < w && y < h && r->low[y * w + x] == 1) on++;
+        }
+    return on * 100 / all;
 }
 
 static double heading(double dx, double dy) { return atan2(dx, -dy) * 180.0 / PI; }
@@ -611,12 +656,13 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
         int h = b[i].y1 - b[i].y0 + 1, w = b[i].x1 - b[i].x0 + 1, cx = (b[i].x0 + b[i].x1) / 2, cy = (b[i].y0 + b[i].y1) / 2;
         int hit = 0, near = 1 << 20, away = 0, clear = 1;
         const char *t;
-        if (!beside(&b[i], line, H, above) || h * 100 < H * 45 || h > H || w > h) continue;
+        if (!beside(&b[i], line, H, above) || h * 100 < H * 38 || h > H || w > h) continue;
         for (j = 0; j < 16; j++) {
             double sx = sin(j * PI / 8), sy = cos(j * PI / 8);
             int n, on = 0;
             for (n = h * 7 / 10; n <= h * 2 && !on; n++) {
                 x = (int)(cx + sx * n + .5); y = (int)(cy + sy * n + .5);
+                if (x >= b[i].x0 - 1 && x <= b[i].x1 + 1 && y >= b[i].y0 - 1 && y <= b[i].y1 + 1) continue;     /* the number itself */
                 on = x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && !(x >= line->x0 && y >= line->y0)
                      && contrast(s, x, y) * 5 > s->peak ? n : 0;
             }
@@ -629,16 +675,22 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
             if (x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && contrast(s, x, y) * 8 > s->peak) clear = 0;
         }
         if (hit < 9 || !clear || (away - near) * 100 > h * 35) continue;
-        t = glyph(s, &b[i], 100, 0, 1);
+        t = glyph(s, &b[i], 100, 0, IN_RING);
         return t && t[0] > '0' ? t[0] - '0' : -1;
     }
     return 0;
 }
 
-/* A U-turn is one bow at its top; the X of a button has two ends there, and reads as a hook otherwise. */
-static int one_top(const wn_reader *r, int w, int fh, int stroke) {
-    int x, y = 0, i, runs = 0, on = 0;
+/* A U-turn is one bow at its top; the X of a button has two ends there, and reads as a hook otherwise. The bow's top is
+ * between the way in and the tip: a small slight turn's head is at the top itself, and its lower barb no tip. */
+static int one_top(const wn_reader *r, int w, int fh, int stroke, double foot, double tip) {
+    int x, y = 0, i, runs = 0, on = 0, n = 0;
+    double at = 0;
     for (i = 0; i < w * fh && !r->im[i]; i++) ;
+    for (x = i % w, y = i / w; x < w && y < fh; x++) if (r->im[y * w + x]) { at += x; n++; }
+    if (!n || fabs(tip - foot) < 1) return 0;
+    at = (at / n - foot) / (tip - foot);
+    if (at < .25 || at > .75) return 0;
     y = i / w + stroke / 2;
     if (y >= fh) return 0;
     for (x = 0; x < w; x++) { int v = r->im[y * w + x]; if (v && !on) runs++; on = v; }
@@ -648,7 +700,7 @@ static int one_top(const wn_reader *r, int w, int fh, int stroke) {
 /* Waze's U-turn as a hook: its way in ends higher up than the head, which points straight down. Looked at from the
  * other end. */
 static int hook(wn_reader *r, int w, int fh, wn_reading *out) {
-    int i, at = 0, far, area = 0, stroke, a, widest = 0, wide_at = 0;
+    int i, at = 0, far, area = 0, stroke, widest, wide_at = 0;
     spot tip, head, foot;
     double ang;
     for (i = 0; i < w * fh; i++) if (r->dist[i] > r->dist[at]) at = i;
@@ -657,16 +709,13 @@ static int hook(wn_reader *r, int w, int fh, wn_reading *out) {
     if (far < 9) return 0;
     stroke = 3 * area / far;
     foot = band(r, w, fh, 0, stroke * 3);
-    for (a = far - 3; a > far - stroke * 12 && a > stroke * 3; a--) {
-        spot b = band(r, w, fh, a - 3, a + 2);
-        if (b.n > widest) { widest = b.n; wide_at = a; }
-    }
+    widest = widest_part(r, w, fh, far, stroke, &wide_at);
     if (widest < 2 * stroke * 145 / 100 || far - wide_at < stroke * 3 * 6 / 10 || far < stroke * 3 * 6) return 0;
     tip = band(r, w, fh, far - 4, far);
     head = band(r, w, fh, wide_at - 2, wide_at + 3);
     ang = heading(tip.x - head.x, tip.y - head.y);
     if (fabs(ang) < 160 || tip.y < foot.y || fabs(tip.x - foot.x) < 2 * stroke) return 0;
-    if (!one_top(r, w, fh, stroke)) return 0;
+    if (!one_top(r, w, fh, stroke, foot.x, tip.x)) return 0;
     out->turn = tip.x < foot.x ? WN_UTURN_LEFT : WN_UTURN_RIGHT;
     out->angle = 180;
     return 1;
@@ -704,18 +753,99 @@ static double lopsided(const wn_reader *r, int w, int fh, spot tip, spot head) {
     return area ? all / area : 1e9;
 }
 
+/* How far the shape reaches beyond the tip, on the side the tip is on. */
+static double beyond(const wn_reader *r, int w, int fh, spot tip, spot foot) {
+    int i, l = w, q = 0;
+    for (i = 0; i < w * fh; i++) if (r->im[i]) { if (i % w < l) l = i % w; if (i % w > q) q = i % w; }
+    return tip.x > foot.x ? q - tip.x : tip.x - l;
+}
+
+/* The head by its symmetry, whatever its form: of the shape's outermost points in the last part of the way the one
+ * around which the ink lies evenly on both sides of an axis, with the line behind it. head: a point on that axis. */
+static int head_axis(wn_reader *r, int w, int fh, int far, int stroke, spot *head, spot *tip) {
+    double best = 1e9, rho = 3.2 * stroke;
+    int k, i, n = 0, from = far - stroke * 3 * 7;
+    int32_t *at = r->stack;                             /* the pixels of that part */
+    if (from < 0) from = 0;
+    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) at[n++] = i;
+    for (k = 0; k < 24; k++) {
+        double ux = sin(k * PI / 12), uy = -cos(k * PI / 12), l, dx, dy, wide = 0, most = -1e9;
+        int back = 0, a;
+        spot t = { 0, 0, 0 }, c = { 0, 0, 0 }, h;
+        for (i = 0; i < n; i++) { l = at[i] % w * ux + at[i] / w * uy; if (l > most) most = l; }
+        for (i = 0; i < n; i++) if (at[i] % w * ux + at[i] / w * uy > most - 1.2) { t.x += at[i] % w; t.y += at[i] / w; t.n++; }
+        if (!t.n) continue;
+        t.x /= t.n; t.y /= t.n;
+        for (i = 0; i < n; i++) {
+            double x = at[i] % w - t.x, y = at[i] / w - t.y;
+            if (x * x + y * y <= rho * rho) { c.x += x; c.y += y; c.n++; }
+        }
+        if (!c.n) continue;
+        dx = -c.x / c.n; dy = -c.y / c.n; l = sqrt(dx * dx + dy * dy);
+        if (l < stroke) continue;
+        dx /= l; dy /= l;
+        if (dx * ux + dy * uy < .8) continue;           /* the outermost along its own axis */
+        most = -1e9;
+        for (i = 0; i < n; i++) {
+            double x = at[i] % w - t.x, y = at[i] / w - t.y, al = -x * dx - y * dy, ac = fabs(x * dy - y * dx);
+            if (-al > most) most = -al;
+            if (al > .35 * rho && al <= rho && ac > wide) wide = ac;
+        }
+        if (most > 1.5 || wide < 1.1 * stroke) continue;
+        for (a = 0; a <= 8; a++) {                      /* the line behind the head */
+            int X = (int)(t.x - dx * rho * (.8 + a * .06) + .5), Y = (int)(t.y - dy * rho * (.8 + a * .06) + .5);
+            if (X >= 0 && Y >= 0 && X < w && Y < fh && r->im[Y * w + X]) back++;
+        }
+        if (back < 7) continue;
+        h.x = t.x - dx * rho * .8; h.y = t.y - dy * rho * .8; h.n = 1;
+        l = lopsided(r, w, fh, t, h) / stroke;
+        if (l < best) { best = l; *tip = t; *head = h; }
+    }
+    return best < .2;
+}
+
+/* A roundabout's exit points away from its middle: its tip is what lies farthest out in the last part of the way, with
+ * the head even on both sides of the ray through it. */
+static int exit_head(const wn_reader *r, int w, int fh, int far, int stroke, const hole *o, spot *head, spot *tip) {
+    double most = 0, dx, dy, l, rho = 2.6 * stroke, wide = 0, sum[64] = { 0 }, all = 0;
+    int i, n = 0, from = far - stroke * 3 * 6;
+    spot t = { 0, 0, 0 };
+    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) {
+        l = (i % w - o->x) * (i % w - o->x) + (i / w - o->y) * (i / w - o->y);
+        if (l > most) most = l;
+    }
+    most = sqrt(most) - 1.2;
+    for (i = 0; i < w * fh; i++) if (r->dist[i] >= from) {
+        l = (i % w - o->x) * (i % w - o->x) + (i / w - o->y) * (i / w - o->y);
+        if (l > most * most) { t.x += i % w; t.y += i / w; t.n++; }
+    }
+    if (!t.n) return 0;
+    t.x /= t.n; t.y /= t.n;
+    dx = t.x - o->x; dy = t.y - o->y; l = sqrt(dx * dx + dy * dy);
+    if (l < o->r + 2 * stroke) return 0;
+    dx /= l; dy /= l;
+    for (i = 0; i < w * fh; i++) if (r->im[i]) {
+        double x = i % w - o->x, y = i / w - o->y, al = (t.x - i % w) * dx + (t.y - i / w) * dy, ac = (i % w - t.x) * dy - (i / w - t.y) * dx;
+        if (x * x + y * y < (o->r + 1.3 * stroke) * (o->r + 1.3 * stroke)) continue;    /* the ring, brighter on one side */
+        if (al < 0 || al >= rho || al >= 63 || fabs(ac) > 3 * stroke) continue;
+        sum[(int)al] += ac; n++;
+        if (al > .35 * rho && fabs(ac) > wide) wide = fabs(ac);
+    }
+    if (wide < 1.1 * stroke) return 0;
+    *tip = t; head->x = t.x - dx * 1.5 * stroke; head->y = t.y - dy * 1.5 * stroke; head->n = 1;
+    for (i = 0; i < 64; i++) all += fabs(sum[i]);
+    return all < .15 * stroke * n;              /* a tip .06, a barb taken for it .22 and more */
+}
+
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
     int x, y, i, at = -1, far, open, stroke = 0, widest = 0, wide_at = 0, best = 1 << 20, a;
-    spot tip, head, s0, s1;
+    spot tip = { 0, 0, 0 }, head = { 0, 0, 0 }, s0, s1;
     double ang, off;
     hole o = holes(r, w, fh, H);
+    int ring = o.round || o.count;      /* then it is no U-turn, whatever its arrow looks like */
 
-    if (o.count >= 5 && !o.round) {                     /* the chequered flag */
-        out->turn = WN_ARRIVE;
-        return WN_OK;
-    }
     /* the way in: the lowest end; its width a little above it is the line's */
     for (y = bottom; y >= bottom - h / 10 && y >= 0; y--)
         for (x = 0; x < w; x++) {
@@ -738,15 +868,14 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     s0 = band(r, w, fh, 0, stroke * 3);
     s1 = band(r, w, fh, stroke * 3, stroke * 6);
     if (!s1.n || s0.y - s1.y < 0.6 * stroke || fabs(s1.x - s0.x) > 0.8 * (s0.y - s1.y)) return odd(out, "way in not upwards");
-    open = barbs(r, w, fh, far, stroke, &head, &tip);
+    if (o.round && road_round(r, w, fh, &o, stroke) < ROAD) return odd(out, "a hole without a road round it");
+    if (o.round && exit_head(r, w, fh, far, stroke, &o, &head, &tip)) open = 2;
+    else if (barbs(r, w, fh, far, stroke, &head, &tip)) open = 1;
+    else open = !o.round && head_axis(r, w, fh, far, stroke, &head, &tip) ? 2 : 0;
     /* the head: where the shape is widest in the last part of the way */
-    if (!open) for (a = far - 3; a > far - stroke * 3 * 4 && a > stroke * 3; a -= 1) {
-        spot b = band(r, w, fh, a - 3, a + 2);           /* two pixels of way */
-        if (b.n > widest) { widest = b.n; wide_at = a; }
-    }
-    /* b.n counts two pixels of way, a slanted front more than its width */
+    if (!open) widest = widest_part(r, w, fh, far, stroke, &wide_at);     /* a slanted front counts more than its width */
     if (!open) {
-        if (widest < 2 * stroke * 145 / 100) return hook(r, w, fh, out) ? WN_OK : odd(out, "no arrow head");
+        if (widest < 2 * stroke * 145 / 100) return !ring && hook(r, w, fh, out) ? WN_OK : odd(out, "no arrow head");
         if (far - wide_at < stroke * 3 * 6 / 10) return odd(out, "blunt end");
         tip = band(r, w, fh, far - 4, far);
         head = band(r, w, fh, wide_at - 2, wide_at + 3);
@@ -761,7 +890,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
             double d = heading(tip.x - head.x, tip.y - head.y) - heading(head.x - s1.x, head.y - s1.y);
             while (d > 180) d -= 360;
             while (d < -180) d += 360;
-            if (fabs(d) > 50) return hook(r, w, fh, out) ? WN_OK : odd(out, "head beside its line");
+            if (fabs(d) > 50) return !ring && hook(r, w, fh, out) ? WN_OK : odd(out, "head beside its line");
         }
     }
     ang = heading(tip.x - head.x, tip.y - head.y);
@@ -775,11 +904,15 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
         double ex = heading(tip.x - q.x, tip.y - q.y) - ang;
         while (ex > 180) ex -= 360;
         while (ex < -180) ex += 360;
-        if (share >= 55 && fabs(ex) < 35 && s0.y > q.y + q.r && fabs(s0.x - q.x) < .6 * q.r) { o = q; o.round = 1; }
+        /* open rings are seen in 81 percent of the directions, the bend of a slanted or square arrow in 56 to 68 */
+        if (share >= 75 && fabs(ex) < 35 && s0.y > q.y + q.r && fabs(s0.x - q.x) < .6 * q.r) { o = q; o.round = 1; }
     }
     if (o.round) {
         double tx = tip.x - o.x, ty = tip.y - o.y;
         if (sqrt(tx * tx + ty * ty) < o.r + 1.8 * stroke) return odd(out, "exit inside the roundabout");
+        /* its arrow points away from the middle; a barb taken for the tip does not */
+        off = fabs(heading(tx, ty) - ang);
+        if ((off > 180 ? 360 - off : off) > 40) return odd(out, "exit not away from the roundabout");
         /* a real one lies straight above its way in; noise can close the gap between an exit's arrow and the dim road */
         if (s0.y < o.y + o.r || fabs(s0.x - o.x) > 0.3 * o.r) return odd(out, "way in beside the roundabout");
         out->turn = WN_ROUNDABOUT;
@@ -794,8 +927,9 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
         /* roads that meet: a second foot as low as the one the way was followed from */
         for (x = 0; x < w; x++)
             if (r->im[(bottom - h / 20) * w + x] && fabs(x - s0.x) > 2.5 * stroke) return odd(out, "two ways in");
-        if (off > 0.22) out->turn = WN_KEEP_RIGHT;
-        else if (off < -0.22) out->turn = WN_KEEP_LEFT;
+        /* a fork's head points up; one that slants is a slight turn, as beyond 20 degrees */
+        if (off > 0.22) out->turn = ang > 10 ? WN_SLIGHT_RIGHT : WN_KEEP_RIGHT;
+        else if (off < -0.22) out->turn = ang < -10 ? WN_SLIGHT_LEFT : WN_KEEP_LEFT;
         else if (off > 0.12 || off < -0.12) return odd(out, "between straight on and keep");
         else out->turn = WN_STRAIGHT;
         return WN_OK;
@@ -805,12 +939,19 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     /* the tip of a slight turn or a fork is no further aside than .55 of the height, a square one's at least that; a
      * square one measures 78..96 degrees, a slight one seldom over 45 */
     if (a >= 45 && a < 72 && fabs(off) >= .6) return odd(out, "between slight and square");
+    if (a >= 62 && a < 78 && fabs(off) < .55) return odd(out, "between square and slight");
+    /* the tip is the outermost point (.05 of the height in all pictures); beyond a barb taken for it there is the real one */
+    if (a < 158 && beyond(r, w, fh, tip, s0) > .07 * h) return odd(out, "a barb for a tip");
     if (a < 70) out->turn = ang > 0 ? WN_SLIGHT_RIGHT : WN_SLIGHT_LEFT;
     else if (a < 113) out->turn = ang > 0 ? WN_RIGHT : WN_LEFT;
     else if (a < 158) out->turn = ang > 0 ? WN_SHARP_RIGHT : WN_SHARP_LEFT;
     else {
         if (off > -0.12 && off < 0.12) return odd(out, "turned back on itself");
-        if (!one_top(r, w, fh, stroke)) return odd(out, "a U-turn with two tops");
+        if (!one_top(r, w, fh, stroke, s0.x, tip.x)) return odd(out, "a U-turn without its bow");
+        /* the line comes down into the head (161 degrees and more, however small); a sharp turn, its lower barb taken for
+         * the tip, comes aslant (137) */
+        s1 = band(r, w, fh, wide_at - stroke * 6, wide_at - stroke * 3);
+        if (!open && s1.n && fabs(heading(head.x - s1.x, head.y - s1.y)) < 150) return odd(out, "a U-turn's line aslant");
         out->turn = off > 0 ? WN_UTURN_RIGHT : WN_UTURN_LEFT;
     }
     return WN_OK;
@@ -849,7 +990,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
         if (seen * 250 >= total) break;
     }
     s.peak = i;
-    if (s.peak < 110) return WN_NO_TEXT;
+    if (s.peak < 48) return WN_NO_TEXT;                 /* a dimmed picture; what follows goes by the peak */
 
     all = NULL;
     for (i = 0; i < 4 && st != WN_OK && st != WN_ODD_ICON; i++) {
@@ -987,9 +1128,9 @@ static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
     return found;
 }
 
-/* the card's grey, and whether to cut off what touches it */
+/* the card's grey (3: a dark map, itself below 8, runs into a black card), and whether to cut off what touches it */
 static const struct { int light, limit, thin; } tries[] = {
-    { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 },
+    { 0, 3, 0 }, { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 },
     { 0, 8, 3 }, { 0, 20, 3 }, { EVEN, 3, 0 }, { EVEN, 2, 1 } };
 #define TRIES (int)(sizeof(tries) / sizeof(tries[0]))
 

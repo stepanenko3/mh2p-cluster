@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
         pause *= 2;
         for (up = sim_now() + pause * 1000; sim_now() < up;) sim_sleep(10000);
     }
-    if (!g_over) i = wn_main(n, av);
+    i = g_over ? 0 : wn_main(n, av);         /* the recording may end while the program waits to start again */
     play_until(play_next());
     printf("@E %lld\n", sim_now() - 1000000);
     return i;
