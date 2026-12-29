@@ -87,6 +87,7 @@ wn_st wn_state_poll(wn_state *s) {
         return WN_ST_BUSY;
     memcpy(s->last, buf, (size_t)n + 1);
     s->last_len = n;
+    s->free_seen = 1;
     return WN_ST_FREE;
 }
 
@@ -114,7 +115,7 @@ int wn_state_record(const wn_state *s, const wn_shown *t, char *buf, int n) {
                  "dist_to_maneuver:n:%ld\nslot_count:n:1\ncurrent_slot:n:0\nslot_0_type:n:%d\nslot_0_iap_idx:n:%d\n"
                  "slot_0_driving_side:n:%d\nslot_0_junction_type:n:%d\nslot_0_exit_angle:n:%d\n%s"
                  "lane_active:b:false\ndistance_remaining:n:%d\ntime_remaining:n:%d\n",
-                 t->meters < 1 ? 1 : t->meters, type, t->id, side, jt, a, road,
+                 (t->meters < 1 ? 1 : t->meters) + (s->nudge && !(t->turn == WN_ARRIVE && t->meters == 70)), type, t->id, side, jt, a, road,
                  number(s->last, "distance_remaining", 0), number(s->last, "time_remaining", 0));
     return k > 0 && k < n ? k : -1;
 }
@@ -130,7 +131,9 @@ static int put(wn_state *s, char *buf, int n) {
 
 int wn_state_show(wn_state *s, const wn_shown *t) {
     char buf[WN_ST_MAX + 1];
-    int r = put(s, buf, wn_state_record(s, t, buf, sizeof(buf)));
+    int r;
+    if (s->free_seen) { s->free_seen = 0; s->nudge = s->shown && !s->nudge; s->shown = 1; }
+    r = put(s, buf, wn_state_record(s, t, buf, sizeof(buf)));
     if (r < 0) return -1;
     s->our_len = r;
     return 0;

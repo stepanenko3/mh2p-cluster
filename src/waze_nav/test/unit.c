@@ -109,6 +109,13 @@ static void state_tests(void) {
     OK(wn_state_clear(&s) == 0, "taken back"); slurp(c, sizeof(c));
     OK(!strncmp(c, b, (size_t)n) && strspn(c + n, "\n") == strlen(c + n), "the phone's record again");
     OK(wn_state_poll(&s) == WN_ST_FREE, "free again");
+    /* put back over the phone's record it says another distance, so the JAR sends it again; the next one is as before */
+    wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:301\n") != NULL, "a metre more: %s", c);
+    wn_state_poll(&s); wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:301\n") != NULL, "no phone between: the same");
+    phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:300\n") != NULL, "and back");
+    s.nudge = 1; t.turn = WN_ARRIVE; t.meters = 70; wn_state_record(&s, &t, c, sizeof(c)); OK(strstr(c, "maneuver:n:70\n") != NULL, "the flag stays");
+    s.nudge = 0;
+    phone_put(fd, b, n); wn_state_poll(&s);
     /* what makes the JAR show a turn is shorter than the shortest record of a guiding phone */
     n = phone_text(b, sizeof(b), "", "", 0, 0);
     t.turn = WN_ROUNDABOUT; t.angle = -135; t.meters = 19900; t.id = 32000;

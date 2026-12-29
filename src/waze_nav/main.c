@@ -33,6 +33,9 @@ static void on_stop(int s) { (void)s; g_stop = 1; }
 /* A read that hangs: leave; waze_nav.sh takes our record back and starts anew. */
 static void on_alarm(int s) { (void)s; _exit(75); }
 
+#ifdef WN_SIM
+#include "test/sim/sim.h"           /* the simulator's clock, for tests on a computer */
+#else
 static long long now_ms(void) {
 #ifdef CLOCK_MONOTONIC
     struct timespec t;
@@ -40,6 +43,7 @@ static long long now_ms(void) {
 #endif
     { struct timeval v; gettimeofday(&v, NULL); return (long long)v.tv_sec * 1000 + v.tv_usec / 1000; }
 }
+#endif
 
 static FILE *g_log;
 static long g_left = 450000;            /* bytes the log may still grow; waze_nav.sh keeps one older log */

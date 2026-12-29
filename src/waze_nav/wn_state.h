@@ -34,6 +34,7 @@ typedef struct {
     char last[WN_ST_MAX + 1];           /* the phone's last record with no turns */
     int last_len;
     int size;                           /* the file's, at the last poll */
+    int free_seen, shown, nudge;               /* see wn_state_show() */
     int our_len;                        /* the length our last record was filled up to */
     char app[64];                       /* source_name of the last record */
     int route_state, supports_rg, session;
@@ -43,7 +44,10 @@ typedef struct {
 
 void wn_state_init(wn_state *s, const char *path);
 wn_st wn_state_poll(wn_state *s);
-/* Writes the turn; 0 when done. Only after a poll said FREE or OURS. */
+/* Writes the turn; 0 when done. Only after a poll said FREE or OURS.
+ * The JAR may have seen the phone's record in between: then it cleared the box, but still takes a distance it was
+ * given before as sent, and the box would stay without one until the next step. So a turn put back over the phone's
+ * record says one metre more every other time; the JAR shows full tens (hundreds from a kilometre on). */
 int wn_state_show(wn_state *s, const wn_shown *t);
 /* Takes our record back: the phone's last one, or one without a turn. */
 int wn_state_clear(wn_state *s);

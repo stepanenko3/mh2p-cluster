@@ -52,5 +52,23 @@ python3 test/drive.py WAZE_NAV Inter.ttf [--soak 3600]    # the whole program ag
 python3 test/jar_parser.py UNIT                            # records read back by the parser of CarPlayClusterIntegration
 ```
 
+### Whole drives
+
+`test/sim/` plays recorded drives (pictures with times, and a separate file with what the card says) through the program
+and hands the state file to the JAR's own parser, so the score is of what the box would get:
+
+```sh
+cc -std=gnu99 -O2 test/sim/pack.c wn_shot.c wn_reader.c -o pack -lm
+cc -std=gnu99 -O2 -DWN_SIM main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c test/sim/sim.c test/sim/play.c -o sim -lm
+python3 test/sim/make_drive.py DRIVES Inter.ttf pack       # draws the drives
+python3 test/sim/run.py DRIVES OUT sim                     # every drive with 14 faults, clock as fast as it goes
+python3 test/sim/run.py DRIVES OUT2 sim --real --same=OUT  # the same on the real clock
+sh test/sim/qnx.sh OUT SERIAL PARTS twins.clean            # the car's own binary in QNX 6.5 under QEMU
+```
+
+`-DWN_SIM` changes the clock and writes the readings down; without it `main.c` compiles to the same program as before.
+Faults: card gone, pictures dropped, late or standing still, slow or failing reads, black screen, a call, Google Maps and
+back, a restart, a disconnect. `OUT/report.html` shows a drive with its time line; its head-up display is an imitation.
+
 GPL-3.0-or-later, a program of its own like `maneuver_render`. `wn_glyphs.h` is drawn from the Inter font (SIL OFL 1.1).
 No picture of a car or a phone is part of the repository; the tests draw their own.

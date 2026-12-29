@@ -54,7 +54,8 @@ def jar():
         k = l.split(":", 2)
         if len(k) == 3: v[k[0]] = k[2]
     if v.get("session_active") != "true" or v.get("source_supports_rg") != "1" or v.get("slot_count") != "1": return None
-    return int(v["slot_0_type"]), int(v["dist_to_maneuver"])
+    m = int(v["dist_to_maneuver"])
+    return int(v["slot_0_type"]), m - (m % 10 == 1)        # a metre more now and then, see wn_state.h
 
 
 bad = checks = 0
