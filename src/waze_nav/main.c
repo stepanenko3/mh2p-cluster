@@ -162,6 +162,7 @@ int main(int argc, char **argv) {
                 long long a = now_ms(), b;
                 if (!reader) reader = wn_reader_new(im.w, im.h);
                 if (!reader) { LOG("no memory"); break; }
+                wn_reader_ways(reader, 3);
                 wn_read(reader, &im, &rd);
                 b = now_ms();
                 read_ms += a - t; find_ms += b - a; frames++;

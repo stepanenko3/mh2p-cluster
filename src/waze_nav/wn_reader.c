@@ -33,6 +33,10 @@ struct wn_reader {
     uint8_t *mask;
     int *left, *right;          /* the card's first and last pixel per row */
     int max_h;
+    /* where the last picture's card was, and what found it */
+    wn_rect near;
+    int near_try, near_n;
+    int ways, next;             /* of the ways to find a card: how many per picture, the next one's turn */
     /* icon work space */
     uint8_t im[ICON_MAX * ICON_MAX], low[ICON_MAX * ICON_MAX];
     int32_t dist[ICON_MAX * ICON_MAX];
@@ -55,6 +59,7 @@ wn_reader *wn_reader_new(int max_w, int max_h) {
     if (!r) return NULL;
     r->cap = max_w * max_h;
     r->max_h = max_h;
+    r->ways = 100;
     r->label = (int32_t *)malloc((size_t)r->cap * sizeof(int32_t));
     r->parent = (int32_t *)malloc(((size_t)r->cap / 2 + 2) * sizeof(int32_t));
     r->mask = (uint8_t *)malloc((size_t)r->cap);
@@ -63,6 +68,8 @@ wn_reader *wn_reader_new(int max_w, int max_h) {
     if (!r->label || !r->parent || !r->mask || !r->left || !r->right) { wn_reader_free(r); return NULL; }
     return r;
 }
+
+void wn_reader_ways(wn_reader *r, int n) { r->ways = n < 1 ? 1 : n; }
 
 void wn_reader_free(wn_reader *r) {
     if (!r) return;
@@ -127,9 +134,11 @@ static int boxes(const int32_t *l, int w, int h, int n, blob *all) {
 
 /* ------------------------------------------------------------------ card */
 
-/* Is the labelled area (every second pixel) a card? */
-static int card_shape(const wn_reader *r, const blob *b, int w, int id) {
-    int y, x, bh = b->y1 - b->y0 + 1, straight = 0, rows = 0, cut = 0, k;
+/* Is the labelled area (every second pixel) a card? 1 with round corners, 2 with small ones, as Waze draws it on a whole
+ * CarPlay screen, 3 the same with a square foot (only the strip "and then" below makes it so). A box with sharp corners
+ * is somebody else's. ragged: its edge is no clean line. radius: of the corners, in pixels of the picture. */
+static int card_shape(const wn_reader *r, const blob *b, int w, int id, int ragged, int *radius) {
+    int y, x, bh = b->y1 - b->y0 + 1, straight = 0, rows = 0, cut = 0, k, deep = 0, soft = 0;
     int sag = 2 + bh / 12;      /* the ends may be half circles */
     for (y = b->y0 + bh * 3 / 10; y <= b->y1 - bh * 3 / 10; y++) {
         const int32_t *l = r->label + (size_t)y * w;
@@ -148,17 +157,43 @@ static int card_shape(const wn_reader *r, const blob *b, int w, int id) {
             for (x = 0; x + y < m; x++)
                 if (r->label[(size_t)(cy + dy * y) * w + cx + dx * x] == id) on++;
         if (!on) cut++;
+        if (r->label[(size_t)cy * w + cx] != id && r->label[(size_t)cy * w + cx + dx] != id
+            && r->label[(size_t)(cy + dy) * w + cx] != id
+            && (!ragged || r->label[(size_t)(cy + dy) * w + cx + dx] != id)) soft |= 1 << k;
+        for (x = 0; x < bh && r->label[(size_t)(cy + dy) * w + cx + dx * x] != id; x++) ;
+        if (x > deep) deep = x;
     }
-    for (k = 0; k < 2 && cut == 4; k++) {
-        int cy = k ? b->y1 : b->y0, dy = k ? -1 : 1, on = 0, all = 0, m = 3 + bh / 20;
+    /* a circle's second row begins at r - sqrt(2 r) or so */
+    *radius = 2 * (deep ? deep + 1 + (int)sqrt(2.0 * deep + 1) : 0);
+    if (*radius > bh) *radius = bh;
+    if (cut != 4 && (deep > bh / 5 || (soft & 3) != 3)) return 0;
+    for (k = 0; k < 2; k++) {
+        int cy = k ? b->y1 : b->y0, dy = k ? -1 : 1, on = 0, all = 0;
+        int m = cut == 4 || ragged ? 3 + bh / 20 : 1;    /* small corners: the edge is one line, no fringe of the video's noise */
         for (x = b->x0 + bh * 6 / 10; x <= b->x1 - bh * 6 / 10; x++) {
             all++;
             for (y = 0; y < m && r->label[(size_t)(cy + dy * y) * w + x] != id; y++) ;
             if (y < m) on++;
         }
-        if (on * 10 < all * 7) cut = 0;
+        if (on * 10 < all * 7) return 0;
     }
-    return cut == 4;
+    return cut == 4 ? 1 : soft == 15 ? 2 : 3;
+}
+
+/* Below a card with a square foot: the strip "and then", one even grey right across. */
+static int strip_below(const wn_image *im, int x, int y, int w) {
+    int hist[256], i, n = 0, most = 0;
+    const uint8_t *p;
+    if (y >= im->h) return 0;
+    p = im->px + (size_t)y * im->stride + x;
+    memset(hist, 0, sizeof(hist));
+    for (i = w / 20; i < w - w / 20; i++, n++) hist[p[i]]++;
+    for (i = 0; i < 256 - 12; i++) {
+        int k, sum = 0;
+        for (k = 0; k < 12; k++) sum += hist[i + k];
+        if (sum > most) most = sum;
+    }
+    return most * 100 >= n * 95;
 }
 
 /* Leaves of r->mask what a (2 thin + 1) square fits into: takes off roads of the card's own colour that touch
@@ -183,13 +218,20 @@ static void erode(wn_reader *r, int w, int h, int thin) {
         }
 }
 
-static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, int thin, wn_rect *out, int max) {
-    int w = im->w / 2, h = im->h / 2, x, y, n, i, found = 0;
+#define EVEN 2
+static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, int thin, wn_rect *out, int *radius, int max) {
+    int w = im->w / 2, h = im->h / 2, x, y, n, i, found = 0, shape;
     blob *all;
     for (y = 0; y < h; y++) {
         const uint8_t *s = im->px + (size_t)(y * 2) * im->stride;
         uint8_t *m = r->mask + (size_t)y * w;
-        if (light) for (x = 0; x < w; x++) m[x] = s[x * 2] >= limit;
+        if (light == EVEN) {
+            /* no step to the next pixel right and below: a card of any grey, also one that lets the map through */
+            const uint8_t *u = y + 1 < h ? s + 2 * im->stride : s;
+            for (x = 0; x + 1 < w; x++) m[x] = abs(s[x * 2] - s[x * 2 + 2]) <= limit && abs(s[x * 2] - u[x * 2]) <= limit;
+            m[w - 1] = 0;
+        }
+        else if (light) for (x = 0; x < w; x++) m[x] = s[x * 2] >= limit;
         else       for (x = 0; x < w; x++) m[x] = s[x * 2] <= limit;
     }
     if (thin) erode(r, w, h, thin);
@@ -198,10 +240,12 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
     boxes(r->label, w, h, n, all);
     for (i = 1; i <= n && found < max; i++) {
         int bw = (all[i].x1 - all[i].x0 + 1 + 2 * thin) * 2, bh = (all[i].y1 - all[i].y0 + 1 + 2 * thin) * 2;
-        if (bw < 160 || bw > 960 || bh < 44 || bh > 330 || bw < bh * 3 / 2) continue;
+        if (bw < 160 || bw > 960 || bh < 44 || bh > 620 || bw * 10 < bh * 7) continue;
         if (all[i].x0 <= thin || all[i].y0 <= thin || all[i].x1 >= w - 1 - thin || all[i].y1 >= h - 1 - thin) continue;
         if (all[i].area * 4 < bw * bh * 4 / 10) continue;
-        if (!card_shape(r, &all[i], w, i)) continue;
+        shape = card_shape(r, &all[i], w, i, light == EVEN, &radius[found]);
+        if (!shape || (shape == 1 && (bh > 330 || bw < bh * 3 / 2)) || (shape > 1 && (light == 1 || (thin && !light)))) continue;
+        if (shape == 3 && !strip_below(im, (all[i].x0 - thin) * 2, (all[i].y1 + thin) * 2 + 8, bw)) continue;
         out[found].x = (all[i].x0 - thin) * 2; out[found].y = (all[i].y0 - thin) * 2;
         out[found].w = bw; out[found].h = bh;
         found++;
@@ -710,7 +754,8 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     if (o.round) {
         double tx = tip.x - o.x, ty = tip.y - o.y;
         if (sqrt(tx * tx + ty * ty) < o.r + 1.8 * stroke) return odd(out, "exit inside the roundabout");
-        if (s0.y < o.y + o.r || fabs(s0.x - o.x) > 0.8 * o.r) return odd(out, "way in beside the roundabout");
+        /* a real one lies straight above its way in; noise can close the gap between an exit's arrow and the dim road */
+        if (s0.y < o.y + o.r || fabs(s0.x - o.x) > 0.3 * o.r) return odd(out, "way in beside the roundabout");
         out->turn = WN_ROUNDABOUT;
         out->angle = (int)floor(heading(tx, ty) + 0.5);
         return WN_OK;
@@ -731,6 +776,9 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     }
     /* the head points where the shape went: no left arrow with its tip on the right */
     if (a < 150 && (ang > 0) != (off > 0)) return odd(out, "head against its way");
+    /* the tip of a slight turn or a fork is no further aside than .55 of the height, a square one's at least that; a
+     * square one measures 78..96 degrees, a slight one seldom over 45 */
+    if (a >= 45 && a < 72 && fabs(off) >= .6) return odd(out, "between slight and square");
     if (a < 70) out->turn = ang > 0 ? WN_SLIGHT_RIGHT : WN_SLIGHT_LEFT;
     else if (a < 113) out->turn = ang > 0 ? WN_RIGHT : WN_LEFT;
     else if (a < 158) out->turn = ang > 0 ? WN_SHARP_RIGHT : WN_SHARP_LEFT;
@@ -744,7 +792,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
 /* ---------------------------------------------------------------- a card */
 
 /* square: c is a piece of the picture around the writing, no card with round corners */
-static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, int light, int square, wn_reading *out) {
+static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, int light, int round, wn_reading *out) {
     sheet s;
     int hist[256], x, y, i, n, level, seen, total = 0, main_i = -1;
     blob *all, b[MAX_BLOBS], line, ic;
@@ -752,12 +800,12 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
 
     memset(&line, 0, sizeof(line));
     s.im = im; s.card = *c;
-    out->card = *c; out->light = light;
+    out->card = *c;
     /* inside of the card per row; the corners show the map */
     memset(hist, 0, sizeof(hist));
     for (y = 0; y < c->h; y++) {
         const uint8_t *p = im->px + (size_t)(c->y + y) * im->stride + c->x;
-        int round = square ? 0 : c->h < 140 ? c->h / 2 : 48, e = y < c->h - 1 - y ? y : c->h - 1 - y, l = 0;
+        int e = y < c->h - 1 - y ? y : c->h - 1 - y, l = 0;
         if (e < round) l = round - (int)sqrt((double)round * round - (double)(round - e) * (round - e));
         r->left[y] = l + 3; r->right[y] = c->w - 4 - l;
         for (x = r->left[y]; x <= r->right[y]; x++) { hist[p[x]]++; total++; }
@@ -765,6 +813,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
     if (total < 100) return WN_NO_CARD;
     for (i = 0, level = 0; i < 256; i++) if (hist[i] > hist[level]) level = i;
     s.bg = level;
+    out->light = light == EVEN ? level > 127 : light;
     /* the ink's level: the strongest contrast that at least 0.4 % of the card has */
     for (i = 255, seen = 0; i > 0; i--) {
         if (level + i < 256) seen += hist[level + i];
@@ -906,37 +955,81 @@ static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
     return found;
 }
 
-int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
-    /* the card's grey, and whether to cut off what touches it */
-    static const struct { int light, limit, thin; } tries[] = {
-        { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 },
-        { 0, 8, 3 }, { 0, 20, 3 } };
-    wn_reading best, rd;
-    int t, i, n;
+/* the card's grey, and whether to cut off what touches it */
+static const struct { int light, limit, thin; } tries[] = {
+    { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 },
+    { 0, 8, 3 }, { 0, 20, 3 }, { EVEN, 3, 0 }, { EVEN, 2, 1 } };
+#define TRIES (int)(sizeof(tries) / sizeof(tries[0]))
+
+/* One way to find cards, and the best reading of them. Two cards with a turn: which one? Then none. */
+static void try_cards(wn_reader *r, const wn_image *im, int t, wn_reading *best) {
     wn_rect cards[MAX_CARDS];
-    memset(&best, 0, sizeof(best));
-    if (im->w * im->h <= r->cap && im->h <= r->max_h && im->w >= 64 && im->h >= 64)
-        for (t = 0; t < (int)(sizeof(tries) / sizeof(tries[0])) && best.status != WN_OK; t++) {
-            n = find_cards(r, im, tries[t].light, tries[t].limit, tries[t].thin, cards, MAX_CARDS);
-            for (i = 0; i < n; i++) {
-                memset(&rd, 0, sizeof(rd));
-                rd.status = read_card(r, im, &cards[i], tries[t].light, 0, &rd);
-                if (rd.status == WN_OK && best.status == WN_OK) {       /* two cards with a turn: which one? */
-                    memset(&best, 0, sizeof(best));
-                    snprintf(best.why, sizeof(best.why), "two cards");
-                    best.status = WN_ODD_ICON;
-                    *out = best;
-                    return 0;
-                }
-                if (rd.status > best.status) best = rd;
-            }
+    int radius[MAX_CARDS + 1], i, n;
+    wn_reading rd;
+    n = find_cards(r, im, tries[t].light, tries[t].limit, tries[t].thin, cards, radius, MAX_CARDS);
+    for (i = 0; i < n; i++) {
+        memset(&rd, 0, sizeof(rd));
+        rd.status = read_card(r, im, &cards[i], tries[t].light, radius[i], &rd);
+        if (rd.status == WN_OK && best->status == WN_OK) {
+            memset(best, 0, sizeof(*best));
+            snprintf(best->why, sizeof(best->why), "two cards");
+            best->status = WN_ODD_ICON;
+            return;
         }
-    if (best.status < WN_ODD_ICON && im->w * im->h <= r->cap && im->h <= r->max_h && im->w >= 64 && im->h >= 64) {
+        if (rd.status > best->status) *best = rd;
+    }
+}
+
+static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
+    wn_rect cards[MAX_CARDS];
+    wn_reading rd;
+    int t, i, n, k;
+    if (r->ways > TRIES) r->next = 0;
+    for (k = 0; k < r->ways && r->next < TRIES; k++) {
+        wn_status was = best->status;
+        t = r->next++;
+        try_cards(r, im, t, best);
+        if (!strcmp(best->why, "two cards")) { r->next = 0; return; }
+        if (best->status > was && best->status >= WN_ODD_ICON) { r->near = best->card; r->near_try = t; r->near_n = 0; }
+        if (best->status == WN_OK) { r->next = t; return; }
+    }
+    if (k == r->ways) return;           /* the other ways in the next pictures */
+    r->next = 0;
+    if (best->status < WN_ODD_ICON) {
         n = find_white(r, im, cards, MAX_CARDS);
         for (i = 0; i < n; i++) {
             memset(&rd, 0, sizeof(rd));
-            rd.status = read_card(r, im, &cards[i], 1, 1, &rd);
-            if (rd.status > best.status) best = rd;
+            rd.status = read_card(r, im, &cards[i], 1, 0, &rd);
+            if (rd.status > best->status) *best = rd;
+        }
+    }
+}
+
+int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
+    wn_reading best;
+    memset(&best, 0, sizeof(best));
+    if (im->w * im->h <= r->cap && im->h <= r->max_h && im->w >= 64 && im->h >= 64) {
+        /* first where the card just was: a tenth of the work. Every eighth picture is searched whole all the same, for
+         * a second card */
+        if (r->near.w && r->near_n++ < 7) {
+            wn_image part = *im;
+            int x0 = r->near.x - 48, y0 = r->near.y - 48, x1 = r->near.x + r->near.w + 48, y1 = r->near.y + r->near.h + 48;
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 > im->w) x1 = im->w;
+            if (y1 > im->h) y1 = im->h;
+            if (x1 - x0 >= 64 && y1 - y0 >= 64) {
+                x0 &= ~1; y0 &= ~1;
+                part.px += (size_t)y0 * im->stride + x0; part.w = x1 - x0; part.h = y1 - y0;
+                try_cards(r, &part, r->near_try, &best);
+                best.card.x += x0; best.card.y += y0; best.icon.x += x0; best.icon.y += y0;
+            }
+        }
+        if (best.status < WN_ODD_ICON || !strcmp(best.why, "two cards")) {
+            memset(&best, 0, sizeof(best));
+            if (r->near.w) r->next = r->near_try;
+            r->near.w = 0;
+            whole_picture(r, im, &best);
         }
     }
     if (best.status != WN_OK) { best.turn = WN_NONE; best.angle = 0; }

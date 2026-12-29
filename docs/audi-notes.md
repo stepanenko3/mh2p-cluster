@@ -250,6 +250,8 @@ The state file has two writers then. `dio_cluster.so` keeps it open and writes e
 
 The reader was also run on real pictures that people had posted publicly (kept out of the repository): the first version read a comma as decimal sign, open arrow heads, the chequered flag, rings that are not closed and the hook-shaped U-turn wrongly or not at all, and `test/make_frames.py --more` draws those shapes anew. Waze also has a roundabout icon that is a ring of arcs around the exit's number, without a direction. The JAR takes a roundabout's arrow from the angle only, so for that icon nothing is shown and the log says `roundabout, exit N, no direction`.
 
+Cards seen in real pictures of Waze on whole CarPlay screens (computer only): black with small corners and one to six lines of street, with the grey strip "and then" under a square foot, and on the CarPlay Dashboard a card that lets the wallpaper through. The reader takes all of these; a box with sharp corners is somebody else's and shows nothing. Silent as well: the arrival card (the flag stands above the distance) and the lanes card without a turn. Once a card is found the next pictures are searched around it, every eighth whole; while none is in sight each picture gets three of the nine ways to look for one, so a new card can take two pictures more.
+
 Installer: `waze_turns=1`, `log` or `probe` installs `waze_nav`, `waze_nav.sh` and the marker `waze_turns` holding the mode (`show`, `log`, `probe`); the Persist script starts `waze_nav.sh`. Audi only, with the CarPlay map only. `0` or no line takes all of it out.
 
 ### Turn animation (trial, `turn_animation` in settings.txt)

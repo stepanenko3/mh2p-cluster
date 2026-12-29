@@ -184,6 +184,35 @@ def card(im, rnd, font, day_card, name, angle, num, unit, scale=None, extra=None
     return im
 
 
+def screen_card(im, rnd, font, kind, name, angle, num, unit):
+    """The card of a whole CarPlay screen: small corners and the street below the distance. "strip": with "and then" and
+    the next turn in a grey strip under a square foot; "grey": a card that lets the wallpaper through."""
+    s = rnd.uniform(.8, 1.2)
+    cw, ch, st = int(420 * s), int(190 * s), int(88 * s) if kind == "strip" else 0
+    k = s * SS
+    if kind == "grey":
+        # the Dashboard: beside the map, on the wallpaper
+        lo, hi, wall = rnd.randint(60, 95), rnd.randint(60, 95), rnd.randint(8, 30)
+        im.paste(Image.fromarray(np.tile(np.linspace(wall, wall + 12, W), (H, 1)).round().astype(np.uint8)))
+        big = Image.fromarray(np.tile(np.linspace(lo, hi, cw * SS), (ch * SS, 1)).round().astype(np.uint8))
+    else:
+        big = Image.new("L", (cw * SS, (ch + st) * SS), 0)
+    d = ImageDraw.Draw(big)
+    if st:
+        d.rectangle((0, ch * SS, cw * SS, (ch + st) * SS), fill=64)
+        d.rectangle((0, ch * SS, cw * SS, ch * SS + int(2 * k)), fill=110)
+        d.text((30 * k, (ch + st * .65) * SS), "and then", font=fonts(font, 500, int(34 * k)), fill=255, anchor="ls")
+        draw_turn(big, "left" if name == "right" else "right", 0, 370 * k, (ch + st * .5) * SS, 34 * k, 255, 120, rnd)
+    draw_turn(big, name, angle, 80 * k, 70 * k, 74 * k, 255, 135 if kind == "grey" else 95, rnd)
+    d.text((165 * k, 88 * k), num + " " + unit, font=fonts(font, 600, int(50 * k)), fill=255, anchor="ls")
+    d.text((30 * k, 158 * k), rnd.choice(("Main Street 12", "Exit 53: Airport", "E40 Lviv")), font=fonts(font, 500, int(36 * k)), fill=255, anchor="ls")
+    mask = Image.new("L", big.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, big.width - 1, big.height - 1), int((rnd.uniform(16, 24) if kind == "grey" else rnd.uniform(9, 14)) * k), fill=255)
+    size = (cw, ch + st)
+    im.paste(big.resize(size, Image.BOX), (rnd.randint(10, W - cw - 10), rnd.randint(8, H - ch - st - 10)), mask.resize(size, Image.BOX))
+    return im
+
+
 def h264(frames, crf):
     import av, io
     buf = io.BytesIO()
@@ -260,9 +289,15 @@ def main():
                 ("open ring", 90, None, False, "roundabout"), ("", 0, "number", False, "none"),
                 ("left", 0, "open head", False, "left"), ("right", 0, "open head", False, "right"),
                 ("right", 0, None, True, "right"), ("roundabout", -90, None, True, "roundabout"),
-                ("left", 0, "swept", False, "left"), ("right", 0, "swept", False, "right"))[i % 10]
+                ("left", 0, "swept", False, "left"), ("right", 0, "swept", False, "right"),
+                ("right", 0, "strip", True, "right"), ("slight_left", 0, "strip", True, "slight_left"),
+                ("left", 0, "grey", True, "left"), ("roundabout", 90, "grey", True, "roundabout"))[i % 14]
             num, unit, m = distance(rnd)
-            im = card(draw_map(rnd, rnd.random() < .5), rnd, a.font, False, name, angle, num, unit, more=more, tall=tall)
+            im = draw_map(rnd, rnd.random() < .5)
+            if more in ("strip", "grey"):
+                screen_card(im, rnd, a.font, more, name, angle, num, unit)
+            else:
+                card(im, rnd, a.font, False, name, angle, num, unit, more=more, tall=tall)
             truth.append("%s|%d|%d|%s %s|%s" % (t, angle, m, num, unit, more or name))
         else:
             day = a.light or rnd.random() < .5

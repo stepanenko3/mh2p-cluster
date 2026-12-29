@@ -45,6 +45,10 @@ typedef struct wn_reader wn_reader;
 wn_reader *wn_reader_new(int max_w, int max_h);
 void wn_reader_free(wn_reader *r);
 
+/* There are several ways to find a card. While none is in sight, try only n of them per picture, in turn, to spare the
+ * processor; without this call every picture gets them all. */
+void wn_reader_ways(wn_reader *r, int n);
+
 /* Reads the picture. Returns 1 when out->status is WN_OK. */
 int wn_read(wn_reader *r, const wn_image *im, wn_reading *out);
 
