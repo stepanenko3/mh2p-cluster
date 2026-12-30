@@ -222,6 +222,11 @@ int main(int argc, char **argv) {
                     wn_shots_look(&shots, &im, &rd, t, g_log);
                 }
                 last_rd = rd;
+                if (rd.status == WN_OK) {
+                    wn_rect round = wn_round(&im, &rd.card);
+                    wn_source_fill(source, round.x, round.y, round.w, round.h, 1);
+                    rd.print = wn_print(&im, &round);
+                }
                 if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
                 /* A turn seen for the first time, or its card gone: the look that confirms it comes sooner. But not so soon
                  * that it finds the same picture: one caught while the card changes, half old and half new, would confirm itself. */

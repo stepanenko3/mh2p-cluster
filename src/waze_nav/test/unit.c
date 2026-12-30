@@ -20,12 +20,14 @@ static int bad, all;
 
 static wn_filter f;
 static long long now;
+static uint32_t print;          /* the picture's, 0: always another */
 static int see(wn_turn t, int a, long m, int dt) {
     wn_reading r;
     memset(&r, 0, sizeof(r));
     if (t) { r.status = WN_OK; r.turn = t; r.angle = a; r.meters = m; }
     else if (m) r.status = WN_NO_TEXT;              /* a card, not readable */
     if (t || m) { r.card.x = a == -1 ? 900 : 250; r.card.y = 60; r.card.w = 300; r.card.h = 76; }
+    r.print = print;
     now += dt;
     return wn_filter_push(&f, &r, now);
 }
@@ -52,6 +54,14 @@ static void filter_tests(void) {
     see(WN_ROUNDABOUT, 90, 800, 400); see(WN_ROUNDABOUT, 88, 800, 400); OK(SHOWS(WN_ROUNDABOUT, 800), "another manoeuvre");
     id = f.now.id;
     see(WN_ROUNDABOUT, 94, 790, 400); OK(f.now.id == id && f.now.angle == 88, "a wobbling angle");
+    /* the same picture twice is one reading: a video that stands on a picture half way from one turn to the next */
+    print = 7; see(WN_SHARP_LEFT, 0, 780, 220); see(WN_SHARP_LEFT, 0, 780, 220); see(WN_SHARP_LEFT, 0, 780, 220);
+    print = 8; OK(SHOWS(WN_ROUNDABOUT, 790), "the same picture"); see(WN_ROUNDABOUT, 88, 790, 220); OK(SHOWS(WN_ROUNDABOUT, 790), "it goes on");
+    print = 9; see(WN_LEFT, 0, 500, 220); print = 10; see(WN_LEFT, 0, 500, 220); OK(SHOWS(WN_LEFT, 500), "two pictures");
+    print = 11; for (i = 0; i < 3; i++) { see(WN_RIGHT, 0, 400, 220); OK(SHOWS(WN_LEFT, 500), "standing for %d ms", i * 220); }
+    see(WN_RIGHT, 0, 400, 220); OK(SHOWS(WN_RIGHT, 400), "standing long enough: a car that waits");
+    print = 0; see(WN_ROUNDABOUT, 88, 790, 400); see(WN_ROUNDABOUT, 88, 790, 400); see(WN_ROUNDABOUT, 88, 790, 400); see(WN_ROUNDABOUT, 88, 790, 400);
+    OK(SHOWS(WN_ROUNDABOUT, 790), "back to the roundabout");
     /* misses shorter than the hold, then a longer one */
     for (i = 0; i < 6; i++) see(WN_NONE, 0, 1, 400);
     OK(SHOWS(WN_ROUNDABOUT, 790), "held");

@@ -66,9 +66,13 @@ int wn_filter_push(wn_filter *f, const wn_reading *r, long long now) {
     /* something else: another turn, a longer way, or too short a one */
     if (f->cand.count && now - f->cand.ms <= WN_FILTER_HOLD_MS && same_turn(f->cand.turn, f->cand.angle, r->turn, r->angle)
         && drives(f->cand.meters, r->meters, now - f->cand.ms))
-        f->cand.count++;
-    else
+        f->cand.count += !r->print || r->print != f->cand.print || now - f->cand.since >= WN_FILTER_SAME_MS;
+    else {
         f->cand.count = 1;
+        f->cand.print = 0;
+    }
+    if (!f->cand.print || r->print != f->cand.print) f->cand.since = now;
+    f->cand.print = r->print;
     f->cand.turn = r->turn; f->cand.angle = r->angle; f->cand.meters = r->meters; f->cand.ms = now;
     /* the same turn farther away before the old one was reached: a new route, or a number misread */
     if (f->now.active && same_turn(f->now.turn, f->now.angle, r->turn, r->angle) && r->meters > f->now.meters && f->now.meters > 150)

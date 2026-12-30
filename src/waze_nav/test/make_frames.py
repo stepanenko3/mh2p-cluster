@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
-    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes]
+    python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes |
+                           --roads | --bare | --messages]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -421,6 +422,33 @@ def bare(rnd, font, kind, name, angle, num, unit):
 def bg_dim(rnd): return rnd.randint(120, 135)
 
 
+def message(rnd, font, name, angle, num, unit):
+    """A message over another app's screen: what lies under it shines through as soft blots, so the ground beside the arrow
+    is not the one beside the digits. With the flag, the ring with its number and the ring's dim half as well."""
+    from PIL import ImageFilter
+    day = rnd.random() < .5
+    im = Image.new("L", (W, H), rnd.choice((0, 25, 60) if not day else (150, 200, 240)))
+    d = ImageDraw.Draw(im)
+    for i in range(8):                  # an app's signs
+        a, b = 170 + i % 4 * 200, 70 + i // 4 * 190
+        d.rounded_rectangle((a, b, a + 100, b + 100), 22, fill=rnd.randint(20, 220)); d.ellipse((a + 25, b + 25, a + 75, b + 75), fill=255)
+    s = rnd.uniform(.72, 1.02); size = lambda v: int(v * s)
+    x, y, h = rnd.choice((10, 110)), rnd.randint(4, 20), size(132); w = W - 10 - x
+    bg, ink, dim = (242, 0, 165) if day else (44, 255, 110)
+    glass = Image.blend(im.filter(ImageFilter.GaussianBlur(26)), Image.new("L", im.size, bg), rnd.uniform(.78, .92))
+    shape = Image.new("L", im.size, 0); ImageDraw.Draw(shape).rounded_rectangle((x, y, x + w, y + h), size(30), fill=255)
+    im.paste(glass, (0, 0), shape)
+    a, b = x + size(28), y + size(28)
+    d.rounded_rectangle((a, b, a + size(76), b + size(76)), size(18), fill=165)
+    d.ellipse((a + size(16), b + size(18), a + size(60), b + size(58)), fill=255)
+    at = x + size(186)             # the middle of the arrow
+    if name in ("flag", "number"): draw_more(im, name, at, y + h // 2, size(66), ink, dim, rnd, font, max(1, angle))
+    else: draw_turn(im, name, angle, at, y + h // 2, size(66), ink, dim, rnd)
+    d.text((x + size(250), y + size(58)), num + " " + unit, font=fonts(font, 600, size(46)), fill=ink, anchor="ls")
+    d.text((x + size(250), y + size(108)), rnd.choice(("Main Street", "A34", "Oak Hill Rd")), font=fonts(font, 400, size(40)), fill=ink, anchor="ls")
+    return im
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("out"); p.add_argument("font")
@@ -433,6 +461,7 @@ def main():
     p.add_argument("--signs", action="store_true", help="other cards with a distance: a warning, a camera, police; no turn")
     p.add_argument("--roads", action="store_true", help="roads as dark as the card run into it")
     p.add_argument("--bare", action="store_true", help="cards without a whole outline: cut off, a wide message, grey on grey")
+    p.add_argument("--messages", action="store_true", help="messages on glass over another app")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -441,6 +470,12 @@ def main():
         if a.negative:
             im, kind = negative(rnd, a.font, i)
             truth.append("none|0|0|" + kind)
+        elif a.messages:
+            name = (NAMES + ["roundabout", "flag", "number"])[i % (len(NAMES) + 3)]
+            angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + i % 9 if name == "number" else 0
+            num, unit, m = distance(rnd)
+            im = message(rnd, a.font, name, angle, num, unit)
+            truth.append("%s|%d|%d|%s %s|%s" % ({"flag": "arrive", "number": "exit_number"}.get(name, name), angle, m, num, unit, name))
         elif a.bare:
             name, kind = NAMES[i % len(NAMES)], ("cut", "message", "blend")[i % 3]
             angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 0

@@ -39,6 +39,7 @@ typedef struct {
     wn_rect card, icon; /* in the picture given */
     int light;          /* dark ink on a light card */
     char why[48];       /* for the log */
+    uint32_t print;     /* of the picture on and round the card, from wn_print(); 0: not taken */
 } wn_reading;
 
 typedef struct wn_reader wn_reader;
@@ -58,6 +59,10 @@ void wn_reader_fill(wn_reader *r, wn_fill fill, void *who);
 
 /* Reads the picture. Returns 1 when out->status is WN_OK. */
 int wn_read(wn_reader *r, const wn_image *im, wn_reading *out);
+
+/* The card and what is round it, and a number for the picture there: the same only for the same picture. */
+wn_rect wn_round(const wn_image *im, const wn_rect *card);
+uint32_t wn_print(const wn_image *im, const wn_rect *round);
 
 /* The last picture's icon as rows of ' ' '.' '#', for the log (an icon the
  * reader does not know). Writes at most n bytes; no text or map is in it. */
