@@ -359,6 +359,22 @@ def negative(rnd, font, i):
     return im, kind
 
 
+def roads(im, rnd):
+    """Roads as dark as the card that run into it, as on a map by night."""
+    x, y, w, h = im.info["card"][:4]
+    out = im.copy(); d = ImageDraw.Draw(out)
+    for _ in range(rnd.randint(1, 3)):
+        side, t, far, wide = rnd.randint(0, 3), rnd.uniform(.1, .9), rnd.randint(60, 300), rnd.randint(6, 26)
+        a = (x + w * t, y + 3 if side == 0 else y + h - 3) if side < 2 else (x + 3 if side == 2 else x + w - 3, y + h * t)
+        to = ((0, -far), (0, far), (-far, 0), (far, 0))[side]; lean = rnd.uniform(-.6, .6) * far
+        d.line((a, (a[0] + to[0] + (lean if side < 2 else 0), a[1] + to[1] + (lean if side > 1 else 0))), fill=rnd.randint(0, 3), width=wide)
+    card = im.crop((x, y, x + w, y + h)); mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), h // 2, fill=255)
+    out.paste(card, (x, y), mask)
+    out.info.update(im.info)
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("out"); p.add_argument("font")
@@ -369,6 +385,7 @@ def main():
     p.add_argument("--small", action="store_true", help="a cockpit's small map: cards of 60 to 80 %, also in miles, some dimmed")
     p.add_argument("--lanes", action="store_true", help="the lanes in place of the arrow")
     p.add_argument("--signs", action="store_true", help="other cards with a distance: a warning, a camera, police; no turn")
+    p.add_argument("--roads", action="store_true", help="roads as dark as the card run into it")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -423,6 +440,7 @@ def main():
             cyr = rnd.random() < .25
             im = card(draw_map(rnd, day), rnd, a.font, a.light, name, angle, num,
                       {"m": "м", "km": "км"}[unit] if cyr else unit)
+            if a.roads: im = roads(im, rnd)
             truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, ",".join(map(str, im.info["card"]))))
         frames.append(np.array(im))
     if a.h264:

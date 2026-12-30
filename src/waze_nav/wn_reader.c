@@ -235,6 +235,57 @@ static int card_shape(const wn_reader *r, const blob *b, int w, int id, int ragg
     return cut == 4 ? 1 : soft == 15 ? 2 : 3;
 }
 
+/* The longest run in n[] of values not below least; an arrow's upright line or a digit may break it for GAP of them. */
+#define GAP 8
+static void core(const int32_t *n, int len, int least, int *from, int *to) {
+    int i, a = -1, last = 0, best = 0;
+    *from = 0; *to = -1;
+    for (i = 0; i <= len + GAP; i++) {
+        if (i < len && n[i] >= least) { if (a < 0) a = i; last = i; }
+        else if (a >= 0 && i - last > GAP) { if (last - a + 1 > best) { best = last - a + 1; *from = a; *to = last; } a = -1; }
+    }
+}
+
+/* Takes off what sticks out of a shape: a road as dark as the card that runs into it, however far it goes. A row belongs
+ * to the card if the shape fills half as much of it as of the fullest one, a column if a third of the card's rows.
+ * Gives 0 if nothing was taken off or what is left is no full shape. */
+static int trim(wn_reader *r, blob *b, int w, int id) {
+    const blob o = *b;
+    int turn, x, y, from, to, most, area = 0;
+    int32_t *n = r->stack;
+    for (turn = 0; turn < 2; turn++) {
+        for (y = b->y0, most = 0; y <= b->y1; y++) {
+            const int32_t *l = r->label + (size_t)y * w;
+            int k = 0;
+            for (x = b->x0; x <= b->x1; x++) k += l[x] == id;
+            n[y - b->y0] = k;
+            if (k > most) most = k;
+        }
+        if (most < 80) return 0;
+        core(n, b->y1 - b->y0 + 1, most / 2, &from, &to);
+        b->y1 = b->y0 + to; b->y0 += from;
+        if (b->y1 - b->y0 + 1 < 22) return 0;
+        memset(n, 0, (size_t)(b->x1 - b->x0 + 1) * sizeof(*n));
+        for (y = b->y0; y <= b->y1; y++) {
+            const int32_t *l = r->label + (size_t)y * w;
+            for (x = b->x0; x <= b->x1; x++) n[x - b->x0] += l[x] == id;
+        }
+        core(n, b->x1 - b->x0 + 1, (b->y1 - b->y0 + 3) / 3, &from, &to);
+        for (x = from, area = 0; x <= to; x++) area += n[x];
+        b->x1 = b->x0 + to; b->x0 += from;
+        if (b->x1 - b->x0 + 1 < 80) return 0;
+    }
+    if (area * 10 < (b->x1 - b->x0 + 1) * (b->y1 - b->y0 + 1) * 4) return 0;
+    return b->x0 != o.x0 || b->x1 != o.x1 || b->y0 != o.y0 || b->y1 != o.y1;
+}
+
+/* May a shape of this size be a card? One at the picture's edge is cut off. */
+static int card_size(const blob *b, int w, int h, int thin) {
+    int bw = (b->x1 - b->x0 + 1 + 2 * thin) * 2, bh = (b->y1 - b->y0 + 1 + 2 * thin) * 2;
+    return bw >= 160 && bw <= 960 && bh >= 44 && bh <= 620 && bw * 10 >= bh * 7
+        && b->x0 > thin && b->y0 > thin && b->x1 < w - 1 - thin && b->y1 < h - 1 - thin;
+}
+
 /* Below a card with a square foot: the strip "and then", one even grey right across. */
 static int strip_below(const wn_image *im, int x, int y, int w) {
     int hist[256], i, n = 0, most = 0;
@@ -291,12 +342,15 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
     if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return 0;
     boxes(r, w, h, n, all);
     for (i = 1; i <= n && found < max; i++) {
-        int bw = (all[i].x1 - all[i].x0 + 1 + 2 * thin) * 2, bh = (all[i].y1 - all[i].y0 + 1 + 2 * thin) * 2;
-        if (bw < 160 || bw > 960 || bh < 44 || bh > 620 || bw * 10 < bh * 7) continue;
-        if (all[i].x0 <= thin || all[i].y0 <= thin || all[i].x1 >= w - 1 - thin || all[i].y1 >= h - 1 - thin) continue;
-        if (all[i].area * 4 < bw * bh * 4 / 10) continue;
+        blob *b = &all[i];
+        int bw, bh;
+        if (b->x1 - b->x0 + 1 + 2 * thin < 80 || b->y1 - b->y0 + 1 + 2 * thin < 22 || b->area < 700) continue;
         paint(r, w, h);
-        shape = card_shape(r, &all[i], w, i, light == EVEN, &radius[found]);
+        shape = 0;
+        if (card_size(b, w, h, thin) && b->area * 10 >= (b->x1 - b->x0 + 1 + 2 * thin) * (b->y1 - b->y0 + 1 + 2 * thin) * 4)
+            shape = card_shape(r, b, w, i, light == EVEN, &radius[found]);
+        if (!shape && trim(r, b, w, i) && card_size(b, w, h, thin)) shape = card_shape(r, b, w, i, light == EVEN, &radius[found]);
+        bw = (b->x1 - b->x0 + 1 + 2 * thin) * 2; bh = (b->y1 - b->y0 + 1 + 2 * thin) * 2;
         if (!shape || (shape == 1 && (bh > 330 || bw < bh * 3 / 2)) || (shape > 1 && (light == 1 || (thin && !light)))) continue;
         if (shape == 3) {
             int y0 = (all[i].y1 + thin) * 2 + 8;
@@ -1094,7 +1148,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
         if ((off > 180 ? 360 - off : off) > 40) return odd(out, "exit not away from the roundabout");
         /* a real one lies straight above its way in; noise can close the gap between an exit's arrow and the dim road */
         if (s0.y < o.y + o.r || fabs(s0.x - o.x) > 0.3 * o.r) return odd(out, "way in beside the roundabout");
-        if (ring_line(r, w, fh, &o, stroke) * 10 > 14 * stroke) return odd(out, "a pin, no roundabout");
+        if (ring_line(r, w, fh, &o, stroke) * 10 > 14 * stroke + 3) return odd(out, "a pin, no roundabout");
         out->turn = WN_ROUNDABOUT;
         out->angle = (int)floor(heading(tx, ty) + 0.5);
         return WN_OK;
@@ -1363,7 +1417,10 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                 || line.x0 - ic.x1 > H * 4) continue;
             /* above the line an icon is larger than writing, and alone */
             if (above && ic.y1 - ic.y0 + 1 < H * 5 / 4) continue;
-            for (j = 0, seen = 0; j < (above ? m : k); j++) if (j != main_i && beside(&b[j], &line, H, above)) seen += b[j].area;
+            for (j = 0, seen = 0; j < (above ? m : k); j++)
+                if (j != main_i && beside(&b[j], &line, H, above)
+                    /* but a sliver of the map along the card's edge */
+                    && !((b[j].y0 == 0 || b[j].y1 == c->h - 1) && (b[j].y1 - b[j].y0 + 1) * 5 <= H)) seen += b[j].area;
             /* the shape alone, one pixel of room around it, and with the dim roads */
             {
                 int bw, bh, faint, low, id = 0, x0 = ic.x0 - H, y0 = ic.y0 - H * 3 / 2, x1 = ic.x1 + H, y1 = ic.y1 + H / 2;
