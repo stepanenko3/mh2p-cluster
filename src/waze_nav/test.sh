@@ -20,7 +20,7 @@ N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
 gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen lights "--signs --count 400" 717 & gen roads --roads 18 & gen bare --bare 19 & gen messages --messages 20 & gen half --half 21 & gen glass --glass 22 & gen glow --glow 23 & wait
-gen glow_poor "--glow --poor" 24 & gen glass_poor "--glass --poor" 25 & gen signs_poor "--signs --poor" 131 & gen light_poor "--light --poor" 226 & wait
+gen glow_poor "--glow --poor" 24 & gen glass_poor "--glass --poor" 25 & gen signs_poor "--signs --poor" 131 & gen light_poor "--light --poor" 226 & gen day --day 28 & wait
 rc=0
 for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
 # lanes in place of the arrow: some are drawn too faint to tell apart, those are left alone
@@ -34,9 +34,11 @@ for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$O
 # a small roundabout of which only the bright way through shows, among lines that only look like it
 "$PYTHON" test/score.py "$OUT/half" "$OUT/read" --need=90 || rc=1
 # the phone's own cockpit cards, white on a white map as well; the ring of a roundabout is hardly drawn on some
-"$PYTHON" test/score.py "$OUT/glass" "$OUT/read" --need=90 --ring-unseen || rc=1
+"$PYTHON" test/score.py "$OUT/glass" "$OUT/read" --need=90 --ring-unseen --plain-most=5 || rc=1
 # the same with the route shining through beside the arrow
-"$PYTHON" test/score.py "$OUT/glow" "$OUT/read" --need=90 --ring-unseen "--never=a hole, but no roundabout" || rc=1
+"$PYTHON" test/score.py "$OUT/glow" "$OUT/read" --need=90 --ring-unseen --plain-most=5 "--never=a hole, but no roundabout" || rc=1
+# the same with the route right under the number of a roundabout's exit, and the flag as the phone draws it by day
+"$PYTHON" test/score.py "$OUT/day" "$OUT/read" --need=70 || rc=1
 # and on a worse screen: white at 235 of 255, dimmed, blurred
 for d in glow glass; do "$PYTHON" test/score.py "$OUT/${d}_poor" "$OUT/read" --need=90 --ring-unseen || rc=1; done
 for d in signs light; do "$PYTHON" test/score.py "$OUT/${d}_poor" "$OUT/read" || rc=1; done

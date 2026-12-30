@@ -2,7 +2,7 @@
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
     python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes |
-                           --roads | --bare | --glass | --glow | --half | --messages]
+                           --roads | --bare | --glass | --glow | --day | --half | --messages]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -172,10 +172,13 @@ def draw_map(rnd, day):
     return im
 
 
-def glass(rnd, font, name, angle, num, unit, glow=False):
+def glass(rnd, font, name, angle, num, unit, glow=False, by_day=False):
     """What the phone draws over the cockpit's map: a card that lets a little of the map through, its edge a line of one
     pixel, by day as white as the land around it; the arrival's line in a card of its own under it. glow: the route runs under the card near the arrow and darkens the
-    white around it, by some 35 greys and without an edge."""
+    white around it, by some 35 greys and without an edge. by_day: it runs right under a roundabout's number; the flag has no dark rim then,
+    and on the last metres it stands in the middle of the card, above the distance."""
+    middle = by_day and name == "flag" and rnd.random() < .5
+    glow = glow or by_day
     day = glow or rnd.random() < .6
     im = Image.new("L", (W, H), 251 if day else 42)
     d = ImageDraw.Draw(im)
@@ -187,6 +190,7 @@ def glass(rnd, font, name, angle, num, unit, glow=False):
     dim = rnd.choice((40, 24, 4, 0))        # the roads not to take: hardly to be seen on most of these cards
     cw, street = rnd.choice((426, 480)), rnd.random() < .7
     ch = rnd.choice((176, 186, 208)) if street else rnd.choice((76, 118))
+    if middle: ch, street = 122, False
     x, y = rnd.randint(4, W - cw - 4), rnd.randint(4, H - ch - 180)
     im = im.convert("F")
     for n, (h, top) in enumerate(((ch, y), (58, y + ch + rnd.randint(40, 110)))):
@@ -202,7 +206,12 @@ def glass(rnd, font, name, angle, num, unit, glow=False):
         if glow and not n:
             gy, gx = np.mgrid[0:h, 0:cw]
             far = ((gx - rnd.uniform(110, 240)) / rnd.uniform(130, 240)) ** 2 + ((gy - rnd.uniform(0, h * .45)) / rnd.uniform(34, 70)) ** 2
-            ground = ground - 6 - rnd.uniform(32, 40) / (1 + np.exp((np.sqrt(far) - 1) * rnd.uniform(3, 5)))
+            deep = rnd.uniform(32, 40)
+            if by_day:
+                far = ((gx - rnd.uniform(20, 110)) / rnd.uniform(90, 200)) ** 2 + ((gy - rnd.uniform(20, 80)) / rnd.uniform(30, 60)) ** 2
+                deep = rnd.uniform(32, 44)
+            ground = ground - 6 - deep / (1 + np.exp((np.sqrt(far) - 1) * rnd.uniform(3, 5)))
+            if by_day: ground = seen_through(ground, 294 - 240 + cw // 2 if middle else 60, rnd, font)
         was = np.asarray(im.crop((x, top, x + cw, top + h)), float)
         edge = was * (.75 if day else 1.15)                     # by day hardly any at the top and the foot
         if day: edge[:2] = was[:2] * .925; edge[-2:] = was[-2:] * .925
@@ -213,10 +222,11 @@ def glass(rnd, font, name, angle, num, unit, glow=False):
             sd.text((cw * SS // 2, h * SS // 2), "15:%02d ETA   %d min   %.1f km" % (rnd.randint(10, 59), rnd.randint(2, 40), rnd.uniform(1, 30)), font=bold(26), fill=255, anchor="mm")
         else:
             cy = 62 if street else h // 2
-            sd.text((112 * SS, (cy + 13) * SS), num + " " + unit, font=bold(36), fill=255, anchor="ls")
+            sd.text(((50 if middle else 112) * SS, (102 if middle else cy + 13) * SS), num + " " + unit, font=bold(36), fill=255, anchor="ls")
             if street:
                 for i, t in enumerate(("Main Street", "Old Bridge > Harbour")[:1 if h < 200 else 2]): sd.text((33 * SS, (cy + 62 + i * 33) * SS - 6), t, font=bold(28), fill=255, anchor="ls")
-            if name == "number":        # three arcs, each fading out to its end
+            if name == "flag" and by_day: pass
+            elif name == "number":        # three arcs, each fading out to its end
                 r = 20
                 for a in range(3):
                     for t in range(0, 88, 2):
@@ -225,8 +235,48 @@ def glass(rnd, font, name, angle, num, unit, glow=False):
             else: draw_turn(sheet, name, angle, 60 * SS, cy * SS, 50 * SS, 255, dim, rnd)
         share = np.asarray(sheet.resize((cw, h), Image.BOX), float) / 255
         out = out * (1 - share) + ink * share
+        if name == "flag" and by_day and not n: out = day_flag(out, cw // 2 - 6 if middle else 60, 35 if middle else cy, rnd)
         im.paste(Image.fromarray(out.astype(np.float32)), (x, top))
     return Image.fromarray(np.clip(np.round(np.asarray(im)), 0, 255).astype(np.uint8))
+
+
+def seen_through(ground, cx, rnd, font):
+    """What else of the map glass lets through, near the icon at cx: the streets, by some greys, and the black sign with a
+    street's name as an even patch with pale letters."""
+    h, w = ground.shape
+    im = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(im)
+    for _ in range(rnd.randint(2, 6)):
+        d.line([(rnd.randint(0, w), rnd.randint(0, h)) for _ in range(2)], fill=rnd.randint(50, 130), width=rnd.randint(6, 26))
+    ground = ground - np.asarray(im.filter(ImageFilter.GaussianBlur(3)), float) / 10
+    if rnd.random() < .6:
+        x, y = cx + rnd.randint(-110, 10), rnd.randint(-30, h - 50)
+        im = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(im).rounded_rectangle((x, y, x + rnd.randint(110, 170), y + 66), 8, fill=255)
+        ground = ground - np.asarray(im.filter(ImageFilter.GaussianBlur(6)), float) / 255 * rnd.uniform(30, 42)
+        im = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(im).text((x + 10, y + 8), "Rue de la\nCroix", font=fonts(font, 600, 22), fill=255)
+        ground = ground + np.asarray(im.filter(ImageFilter.GaussianBlur(1)), float) / 255 * rnd.uniform(4, 12)
+    return ground
+
+
+def day_flag(out, cx, cy, rnd):
+    """The flag by day: dark fields, three across in slanted rows, on a white disc with a faint edge, and a pin over it."""
+    k, r = 8, rnd.uniform(29, 31.5)
+    f, up, lean, start = r * rnd.uniform(.53, .59), r * rnd.uniform(.64, .70), rnd.uniform(.25, .36), rnd.uniform(-.1, .1)
+    y, x = (np.mgrid[0:out.shape[0] * k, 0:out.shape[1] * k] + .5) / k
+    x -= cx; y -= cy
+    far = np.hypot(x, y)
+    field = (np.floor(x / f + .5 + start) + np.floor((y + lean * x) / up + .15)) % 2 == 0
+    a = np.repeat(np.repeat(out, k, 0), k, 1)
+    a = np.where((far < r + 1.5) & (far > r + .5), a * .9, a)
+    a = np.where(far <= r + .5, 252, a)
+    a = np.where((far < r - 2) & field, 55, a)
+    px, py = x - r * .72, y - r * .55
+    pin = (np.hypot(px, py) < 12) | ((py >= 0) & (py < 19) & (np.abs(px) < (19 - py) * .55))
+    a = np.where(pin, 140, a)
+    a = np.where(np.hypot(px, py) < 5, 250, a)
+    return a.reshape(out.shape[0], k, out.shape[1], k).mean((1, 3))
 
 
 def fonts(path, weight, size):
@@ -532,6 +582,7 @@ def main():
     p.add_argument("--glass", action="store_true", help="the phone's cockpit cards: a little of the map shines through, the arrival's line below")
     p.add_argument("--half", action="store_true", help="a small roundabout without its dim half, and lines that look like it")
     p.add_argument("--glow", action="store_true", help="the same by day, the route shining through beside the arrow")
+    p.add_argument("--day", action="store_true", help="the same, the route right under the number of a roundabout's exit, and the flag as drawn by day")
     p.add_argument("--messages", action="store_true", help="messages on glass over another app")
     p.add_argument("--poor", action="store_true", help="any of them as a worse screen shows it: white at 235, dimmed, blurred")
     a = p.parse_args()
@@ -554,12 +605,13 @@ def main():
             num, unit, m = distance(rnd)
             im = bare(rnd, a.font, kind, name, angle, num, unit)
             truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, kind))
-        elif a.glass or a.glow:
-            name = (NAMES + ["number", "half right"])[i % (len(NAMES) + 2)]
+        elif a.glass or a.glow or a.day:
+            name = ("number", "number", "flag")[i % 3] if a.day else (NAMES + ["number", "half right"])[i % (len(NAMES) + 2)]
             angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + rnd.randint(0, 6) if name == "number" else 0
             num, unit, m = distance(rnd)
-            im = glass(rnd, a.font, name, angle, num, unit, a.glow)
-            truth.append("%s|%d|%d|%s %s|%s" % ({"number": "exit_number", "half right": "roundabout"}.get(name, name), angle, m, num, unit, name))
+            im = glass(rnd, a.font, name, angle, num, unit, a.glow, a.day)
+            if a.day and i % 4 == 3: im = im.point(lambda v: v * .5)        # a white card dimmed to a middle grey
+            truth.append("%s|%d|%d|%s %s|%s" % ({"flag": "arrive", "number": "exit_number", "half right": "roundabout"}.get(name, name), angle, m, num, unit, name))
         elif a.half:
             name = HALF[i % len(HALF)]
             num, unit, m = distance(rnd)

@@ -30,4 +30,6 @@ for a in sys.argv:
     if a.startswith("--need="): need = int(a[7:])
     # a reason that must not come up at all
     if a.startswith("--never=") and any(a[8:] in k for k in bad): sys.exit("still: " + a[8:])
+    # how many of the roundabouts without a visible ring may read as a plain turn
+    if a.startswith("--plain-most=") and plain > int(a[13:]): sys.exit("too many roundabouts read as plain turns")
 sys.exit(0 if wrong == 0 and right * 100 >= need * n else 1)
