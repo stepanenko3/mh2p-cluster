@@ -2,7 +2,7 @@
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
     python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes |
-                           --roads | --bare | --glass | --half | --messages]
+                           --roads | --bare | --glass | --glow | --half | --messages]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -172,10 +172,11 @@ def draw_map(rnd, day):
     return im
 
 
-def glass(rnd, font, name, angle, num, unit):
+def glass(rnd, font, name, angle, num, unit, glow=False):
     """What the phone draws over the cockpit's map: a card that lets a little of the map through, its edge a line of one
-    pixel, by day as white as the land around it; the arrival's line in a card of its own under it."""
-    day = rnd.random() < .6
+    pixel, by day as white as the land around it; the arrival's line in a card of its own under it. glow: the route runs under the card near the arrow and darkens the
+    white around it, by some 35 greys and without an edge."""
+    day = glow or rnd.random() < .6
     im = Image.new("L", (W, H), 251 if day else 42)
     d = ImageDraw.Draw(im)
     for _ in range(rnd.randint(8, 20)):
@@ -198,6 +199,10 @@ def glass(rnd, font, name, angle, num, unit):
         ImageDraw.Draw(inner).rounded_rectangle((SS, SS, (cw - 1) * SS - 1, (h - 1) * SS - 1), (rad - 1) * SS, fill=255)
         line = mask - np.asarray(inner.resize((cw, h), Image.BOX), float) / 255
         ground = base + (under - (246 if day else 48)) * k
+        if glow and not n:
+            gy, gx = np.mgrid[0:h, 0:cw]
+            far = ((gx - rnd.uniform(110, 240)) / rnd.uniform(130, 240)) ** 2 + ((gy - rnd.uniform(0, h * .45)) / rnd.uniform(34, 70)) ** 2
+            ground = ground - 6 - rnd.uniform(32, 40) / (1 + np.exp((np.sqrt(far) - 1) * rnd.uniform(3, 5)))
         was = np.asarray(im.crop((x, top, x + cw, top + h)), float)
         edge = was * (.75 if day else 1.15)                     # by day hardly any at the top and the foot
         if day: edge[:2] = was[:2] * .925; edge[-2:] = was[-2:] * .925
@@ -526,6 +531,7 @@ def main():
     p.add_argument("--bare", action="store_true", help="cards without a whole outline: cut off, a wide message, grey on grey")
     p.add_argument("--glass", action="store_true", help="the phone's cockpit cards: a little of the map shines through, the arrival's line below")
     p.add_argument("--half", action="store_true", help="a small roundabout without its dim half, and lines that look like it")
+    p.add_argument("--glow", action="store_true", help="the same by day, the route shining through beside the arrow")
     p.add_argument("--messages", action="store_true", help="messages on glass over another app")
     a = p.parse_args()
     rnd = random.Random(a.seed)
@@ -547,11 +553,11 @@ def main():
             num, unit, m = distance(rnd)
             im = bare(rnd, a.font, kind, name, angle, num, unit)
             truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, kind))
-        elif a.glass:
+        elif a.glass or a.glow:
             name = (NAMES + ["number", "half right"])[i % (len(NAMES) + 2)]
             angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + rnd.randint(0, 6) if name == "number" else 0
             num, unit, m = distance(rnd)
-            im = glass(rnd, a.font, name, angle, num, unit)
+            im = glass(rnd, a.font, name, angle, num, unit, a.glow)
             truth.append("%s|%d|%d|%s %s|%s" % ({"number": "exit_number", "half right": "roundabout"}.get(name, name), angle, m, num, unit, name))
         elif a.half:
             name = HALF[i % len(HALF)]

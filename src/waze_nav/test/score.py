@@ -28,4 +28,6 @@ for k, v in bad.most_common(12): print("   %3d  %s" % (v, k))
 need = 100 if truth[0][1] == "none" else 0 if "--quiet-ok" in sys.argv else 98
 for a in sys.argv:
     if a.startswith("--need="): need = int(a[7:])
+    # a reason that must not come up at all
+    if a.startswith("--never=") and any(a[8:] in k for k in bad): sys.exit("still: " + a[8:])
 sys.exit(0 if wrong == 0 and right * 100 >= need * n else 1)

@@ -44,6 +44,7 @@ struct wn_reader {
     int last_try;               /* the way that found the last card, plus one: tried first when the card is back */
     wn_fill fill; void *who;    /* see wn_reader_fill() */
     int ox, oy, half;           /* where the part looked at lies in the picture; half: every second pixel of it is there */
+    int white;                  /* of those the ones as light as a white card, plus one; 0: not counted yet */
     int ways, next;             /* of the ways to find a card: how many per picture, the next one's turn */
     int lane;                   /* the arrow being read is one of the lanes */
     /* icon work space */
@@ -327,12 +328,15 @@ static void erode(wn_reader *r, int w, int h, int thin) {
 static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, int thin, wn_rect *out, int *radius, int max) {
     int w = im->w / 2, h = im->h / 2, x, y, n, i, found = 0, shape, fine = 0;
     blob *all;
-    if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; }
+    if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; r->white = 0; }
     if (light) {
         /* a white card on a white map ends in a grey line of one pixel, so none of the four may be missed; but all of them
          * are fetched only if there is white enough for a card */
-        for (n = 0, y = 0; y < h; y++) for (x = 0; x < w; x++) n += im->px[(size_t)(y * 2) * im->stride + x * 2] >= 238;
-        fine = n >= 700;
+        if (!r->white) {
+            for (n = 0, y = 0; y < h; y++) { const uint8_t *s = im->px + (size_t)(y * 2) * im->stride; for (x = 0; x < w; x++) n += s[x * 2] >= 238; }
+            r->white = n + 1;
+        }
+        fine = r->white > 700;
         if (light == 1 && !fine) return 0;
         if (fine) need(r, im, 0, 0, im->w, im->h, 1);
     }
@@ -341,14 +345,17 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
         uint8_t *m = r->mask + (size_t)y * w;
         if (light == EVEN) {
             /* no step to the next pixel right and below: a card of any grey, also one that lets the map through */
-            const uint8_t *u = y + 1 < h ? s + 2 * im->stride : s;
-            for (x = 0; x + 1 < w; x++) m[x] = abs(s[x * 2] - s[x * 2 + 2]) <= limit && abs(s[x * 2] - u[x * 2]) <= limit;
-            if (fine) for (u = s + im->stride, x = 0; x + 1 < w; x++) m[x] &= abs(s[x * 2] - s[x * 2 + 1]) <= limit && abs(s[x * 2] - u[x * 2]) <= limit;
+            const uint8_t *u = y + 1 < h ? s + 2 * im->stride : s, *v = s + im->stride;
+            const unsigned two = 2 * (unsigned)limit;
+#define NEAR(a) ((unsigned)(g - (a)) <= two)            /* no further apart than limit, without a branch */
+            if (fine) for (x = 0; x + 1 < w; x++) { int g = s[x * 2] + limit; m[x] = NEAR(s[x * 2 + 2]) & NEAR(u[x * 2]) & NEAR(s[x * 2 + 1]) & NEAR(v[x * 2]); }
+            else for (x = 0; x + 1 < w; x++) { int g = s[x * 2] + limit; m[x] = NEAR(s[x * 2 + 2]) & NEAR(u[x * 2]); }
+#undef NEAR
             m[w - 1] = 0;
         }
         else if (light) {
             const uint8_t *u = s + im->stride;
-            for (x = 0; x < w; x++) m[x] = s[x * 2] >= limit && s[x * 2 + 1] >= limit && u[x * 2] >= limit && u[x * 2 + 1] >= limit;
+            for (x = 0; x < w; x++) m[x] = (s[x * 2] >= limit) & (s[x * 2 + 1] >= limit) & (u[x * 2] >= limit) & (u[x * 2 + 1] >= limit);
         }
         else       for (x = 0; x < w; x++) m[x] = s[x * 2] <= limit;
     }
@@ -1543,7 +1550,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                     && !((b[j].y0 == 0 || b[j].y1 == c->h - 1) && (b[j].y1 - b[j].y0 + 1) * 5 <= H)) seen += b[j].area;
             /* the shape alone, one pixel of room around it, and with the dim roads */
             {
-                int bw, bh, faint, low, near = s.bg, id = 0, x0 = ic.x0 - H, y0 = ic.y0 - H * 3 / 2, x1 = ic.x1 + H, y1 = ic.y1 + H / 2;
+                int bw, bh, faint, low, near = s.bg, dark = 0, id = 0, x0 = ic.x0 - H, y0 = ic.y0 - H * 3 / 2, x1 = ic.x1 + H, y1 = ic.y1 + H / 2;
                 wn_status t;
                 if (x0 < sign_x + 3) x0 = sign_x + 3;
                 if (x0 < 0) x0 = 0;
@@ -1571,19 +1578,26 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                     wn_status before = t;
                     int fw = x1 - x0 + 1, fh = y1 - y0 + 1, sign, k_ink;
                     low = s.peak * (faint ? 3 : 14) / 100;
-                    /* a message's ground is uneven: what counts for the dim roads is the one beside the arrow */
-                    if (bare && !faint) {
-                        int tone[256], half = 0;
+                    /* the ground of a message, or of glass with the route under it, is uneven: what counts for the dim
+                     * roads is the one beside the arrow, and a road lies between that and the ink, never on the far side */
+                    if (!faint) {
+                        int tone[256], half = 0, n_ink = 0;
+                        long ink = 0;
                         memset(tone, 0, sizeof(tone));
-                        for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) if (!r->label[(size_t)y * c->w + x]) { tone[im->px[(size_t)(c->y + y) * im->stride + c->x + x]]++; half++; }
-                        for (half /= 2, near = 0; near < 255 && (half -= tone[near]) > 0; near++) ;
+                        for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) {
+                            int l = r->label[(size_t)y * c->w + x], v = im->px[(size_t)(c->y + y) * im->stride + c->x + x];
+                            if (!l) { tone[v]++; half++; } else if (l == id) { ink += v; n_ink++; }
+                        }
+                        if (bare || light) for (half /= 2, near = 0; near < 255 && (half -= tone[near]) > 0; near++) ;
+                        dark = ink < (long)near * n_ink;
                     }
                     r->inks = 0;
                     for (y = 0; y < fh; y++)
                         for (x = 0; x < fw; x++) {
                             int X = x0 + x, Y = y0 + y, at = y * fw + x;
                             if ((r->im[at] = r->label[(size_t)Y * c->w + X] == id)) r->ink[r->inks++] = at;
-                            r->low[at] = X >= r->left[Y] && X <= r->right[Y] && abs(im->px[(size_t)(c->y + Y) * im->stride + c->x + X] - near) > low;
+                            r->low[at] = X >= r->left[Y] && X <= r->right[Y]
+                                && (dark ? near - im->px[(size_t)(c->y + Y) * im->stride + c->x + X] : im->px[(size_t)(c->y + Y) * im->stride + c->x + X] - near) > low;
                             r->px[at] = (short)x; r->py[at] = (short)y;
                         }
                     out->why[0] = 0;
@@ -1634,7 +1648,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
 static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
     int w = im->w, h = im->h, x, y, n, i, k, found = 0, size[MAX_CARDS];
     blob *all;
-    if (!r->half) { need(r, im, 0, 0, w, h, 2); r->half = 1; }
+    if (!r->half) { need(r, im, 0, 0, w, h, 2); r->half = 1; r->white = 0; }
     for (i = 0, y = 0; y < h; y += 2) for (x = 0; x < w; x += 2) i += im->px[(size_t)y * im->stride + x] >= 250;
     if (i < 1000) return 0;             /* no white of a card's size; a small map lies in a dark cockpit by day as well */
     need(r, im, 0, 0, w, h, 1);
@@ -1808,7 +1822,7 @@ static int foreign(const wn_image *im, const blob *b, int g, int tol, const blob
 static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out, int max) {
     int w = im->w / 2, h = im->h / 2, x, y, n, m, i, j, found = 0;
     blob *all;
-    if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; }
+    if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; r->white = 0; }
     for (y = 0; y < h; y++) {
         const uint8_t *s = im->px + (size_t)(y * 2) * im->stride;
         uint8_t *q = r->mask + (size_t)y * w;
@@ -1995,7 +2009,7 @@ int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
             if (x1 - x0 >= 64 && y1 - y0 >= 64) {
                 x0 &= ~1; y0 &= ~1;
                 part.px += (size_t)y0 * im->stride + x0; part.w = x1 - x0; part.h = y1 - y0;
-                r->ox = x0; r->oy = y0; r->half = 1;
+                r->ox = x0; r->oy = y0; r->half = 1; r->white = 0;
                 need(r, &part, 0, 0, part.w, part.h, 1);
                 try_cards(r, &part, r->near_try, &best);
                 best.card.x += x0; best.card.y += y0; best.icon.x += x0; best.icon.y += y0;
