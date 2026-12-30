@@ -19,11 +19,13 @@ $CC $F $SAN test/screen.c -o "$OUT/screen"
 N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
-gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen roads --roads 18 & wait
+gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen roads --roads 18 & gen bare --bare 19 & wait
 rc=0
 for d in dark light none signs more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
 # lanes in place of the arrow: some are drawn too faint to tell apart, those are left alone
 "$PYTHON" test/score.py "$OUT/lanes" "$OUT/read" --need=90 || rc=1
 # roads as dark as the card that run into it: one along its edge may hide where it ends
 "$PYTHON" test/score.py "$OUT/roads" "$OUT/read" --need=90 || rc=1
+# cards without a whole outline, read from the writing outwards; a light one on a light map may show no edge at all
+"$PYTHON" test/score.py "$OUT/bare" "$OUT/read" --need=80 || rc=1
 exit $rc

@@ -1308,6 +1308,8 @@ static int in_a_sign(const wn_reader *r, int w, int fh, int x0, int y0, int x1, 
     return on * 2 > all;
 }
 
+#define BARE (-1)               /* read_card()'s round: a box around the writing, no card with an outline */
+
 /* read_turn(), or what it said when the very same icon was there last. */
 static wn_status turn_of(wn_reader *r, int w, int fh, int top, int bottom, int H, int slot, wn_reading *out) {
     size_t n = (size_t)w * fh;
@@ -1334,8 +1336,9 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
     int hist[256], x, y, i, n, level, seen, total = 0, main_i = -1;
     blob *all, b[MAX_BLOBS], line, read, ic;
     wn_status st = WN_NO_TEXT;
-    int above;
+    int above, bare = round == BARE;
 
+    if (bare) round = 0;
     memset(&read, 0, sizeof(read));
     s.im = im; s.card = *c;
     need(r, im, c->x, c->y, c->w, c->h, 1);
@@ -1476,7 +1479,7 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
         }
     }
     free(all);
-    if (st == WN_NO_ICON) {
+    if (st == WN_NO_ICON && !bare) {
         wn_rect in = *c, under = *c;
         int H = read.y1 - read.y0 + 1, ink = s.bg < 128 ? s.bg + s.peak : s.bg - s.peak;
         in.x += round / 4 + 3; in.w -= round / 2 + 6; in.y += read.y1 + H / 4; in.h -= read.y1 + H / 4 + 2;
@@ -1530,6 +1533,141 @@ static int find_white(wn_reader *r, const wn_image *im, wn_rect *out, int max) {
     return found;
 }
 
+/* The even ground around the writing at b (a shape of the half-size picture, g the grey beside it): how far it goes
+ * from there. Things on it, an arrow or letters, may break it for a little. Whatever ends it - the card's edge however it
+ * looks, the picture's, an app's sign beside the arrow - ends the box. Pixels of the half-size picture. */
+static int ground(const wn_image *im, const blob *b, int g, int tol, int ink, blob *box) {
+    int w = im->w / 2, h = im->h / 2, H = b->y1 - b->y0 + 1, d, i, from, to, end[4];
+    int above = b->y0 - H < 0 ? 0 : b->y0 - H, below = b->y1 + H >= h ? h - 1 : b->y1 + H;
+#define ON(X, Y) (abs(im->px[(size_t)((Y) * 2) * im->stride + (X) * 2] - g) <= tol)
+    from = b->y0 - H / 2 < 0 ? 0 : b->y0 - H / 2; to = b->y1 + H / 2 >= h ? h - 1 : b->y1 + H / 2;
+    for (d = 0; d < 2; d++) {                   /* to the left, to the right */
+        int x = d ? b->x1 : b->x0, far = (d ? 9 : 8) * H, step = d ? 1 : -1, last = x, n, none = 0, solid = 0;
+        for (i = 0; i < far && x >= 0 && x < w && abs(x - last) <= 2 + H * 6 / 10 && none < 2; i++, x += step) {
+            int y;
+            for (y = from, n = 0; y <= to; y++) n += ON(x, y);
+            if (n * 2 >= to - from + 1) last = x;
+            /* an arrow's upright line has ground above or below it, the gap between two cards next to none */
+            for (y = above; y < from; y++) n += ON(x, y);
+            for (y = to + 1; y <= below; y++) n += ON(x, y);
+            none = n * 10 > below - above + 1 ? 0 : none + 1;
+            /* the app's sign: solid from top to bottom and higher than the digits, as an arrow's line is, but paler */
+            for (y = above, n = 0; y <= below && !d && n * 5 < H * 6; y++) {
+                int v = abs(im->px[(size_t)(y * 2) * im->stride + x * 2] - g);
+                n = v > tol && v * 4 < ink * 3 ? n + 1 : 0;
+            }
+            solid = !d && n * 5 >= H * 6 ? solid + 1 : 0;
+            if (solid == 2) { if (last < x + 2) last = x + 2; break; }
+        }
+        end[d] = last;
+    }
+    from = b->x0 - 4 * H < end[0] ? end[0] : b->x0 - 4 * H; to = b->x0 + 4 * H > end[1] ? end[1] : b->x0 + 4 * H;
+    for (d = 0; d < 2; d++) {                   /* up, down */
+        int y = d ? b->y1 : b->y0, step = d ? 1 : -1, last = y, n;
+        for (i = 0; i < H * 7 / 4 && y >= 0 && y < h && abs(y - last) <= 1; i++, y += step) {
+            int x;
+            for (x = from, n = 0; x <= to; x++) n += ON(x, y);
+            if (n * 2 >= to - from + 1) last = y;
+            else if (y >= b->y0 - 1 && y <= b->y1 + 1) last = y;
+        }
+        end[2 + d] = last;
+    }
+#undef ON
+    box->x0 = end[0]; box->x1 = end[1]; box->y0 = end[2]; box->y1 = end[3];
+    return box->x1 - box->x0 + 1 >= 5 * H && box->y1 - box->y0 + 1 >= H * 3 / 2;
+}
+
+/* Whose is it? Waze's card has round corners, somebody else's box sharp ones; and writing with nothing around it that ends
+ * its ground is on no card. The box is ground()'s; here its ends are looked for farther away. 0 Waze's, 1 no end to see,
+ * 2 somebody else's. */
+static int foreign(const wn_image *im, const blob *b, int g, int tol, const blob *box) {
+    int w = im->w / 2, h = im->h / 2, H = b->y1 - b->y0 + 1, x[2], y[2], d, k, i, sides, sharp = 0, round = 0, side[4];
+    int from = b->x0 - 3 * H < box->x0 ? box->x0 : b->x0 - 3 * H, to = b->x0 + 3 * H > box->x1 ? box->x1 : b->x0 + 3 * H;
+#define ON(X, Y) (abs(im->px[(size_t)((Y) * 2) * im->stride + (X) * 2] - g) <= tol)
+    x[0] = box->x0; x[1] = box->x1;
+    side[0] = x[0] > 0 && x[0] > b->x0 - 8 * H + 2; side[1] = x[1] < w - 1 && x[1] < b->x1 + 9 * H - 2;
+    for (d = 0; d < 2; d++) {
+        int at = d ? b->y1 + 1 : b->y0 - 1, last = at, n;
+        for (i = 0; i < 6 * H && at >= 0 && at < h; i++, at += d ? 1 : -1) {
+            for (k = from, n = 0; k <= to; k++) n += ON(k, at);
+            if (n * 2 < to - from + 1) break;
+            last = at;
+        }
+        y[d] = last;
+        side[2 + d] = i < 6 * H && at >= 0 && at < h;
+    }
+    sides = side[0] + side[1] + side[2] + side[3];
+    for (k = 0; k < 4; k++) {           /* a sharp corner: the ground fills it */
+        int dx = k & 1 ? -1 : 1, dy = k & 2 ? -1 : 1, X = x[k & 1], Y = y[k >> 1], in, out = 0;
+        if (!side[k & 1] || !side[2 + (k >> 1)] || X < 2 || X > w - 3 || Y < 2 || Y > h - 3) continue;
+        in = ON(X, Y) + ON(X + dx, Y) + ON(X, Y + dy);
+        for (i = 0; i < 4; i++) out += !ON(X - 2 * dx, Y + i * dy) + !ON(X + i * dx, Y - 2 * dy);
+        if (!in) round++;
+        else if (in == 3 && out >= 7) sharp++;
+    }
+#undef ON
+    return round && sides > 1 ? 0 : sharp ? 2 : sides < 3;
+}
+
+/* Without a card's outline - a part of it covered or off the picture, its edge blurred, or of the same grey as what lies
+ * behind it - the writing leads: a digit first in its line, on even ground, with something as bright and at least about
+ * as high to its left. ink: 0 black writing, 1 white. */
+static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out, int max) {
+    int w = im->w / 2, h = im->h / 2, x, y, n, m, i, j, found = 0;
+    blob *all;
+    if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; }
+    for (y = 0; y < h; y++) {
+        const uint8_t *s = im->px + (size_t)(y * 2) * im->stride;
+        uint8_t *q = r->mask + (size_t)y * w;
+        if (ink) for (x = 0; x < w; x++) q[x] = s[x * 2] > 170; else for (x = 0; x < w; x++) q[x] = s[x * 2] < 100;
+    }
+    n = label_mask(r, w, h, 1);
+    if (n <= 0 || !(all = (blob *)malloc((size_t)(n + 1) * sizeof(blob)))) return 0;
+    boxes(r, w, h, n, all);
+    for (i = 1, m = 0; i <= n; i++) {           /* what may be a digit or an icon */
+        int H = all[i].y1 - all[i].y0 + 1, W = all[i].x1 - all[i].x0 + 1;
+        if (H >= 6 && H <= 100 && W <= 100 && all[i].area >= 8) all[m++] = all[i];
+    }
+    for (i = 0; i < m && found < max; i++) {
+        const blob *b = &all[i];
+        int H = b->y1 - b->y0 + 1, W = b->x1 - b->x0 + 1, lo = 255, hi = 0, off = 0, g, icon = 0, k;
+        int hist[256];
+        blob box;
+        if (H < 8 || H > 40 || W > H || W * 6 < H || b->x0 < 2 * H || b->x1 + 2 * H >= w || b->y0 < H / 2 || b->y1 + H / 2 >= h) continue;
+        for (j = 0; j < m; j++) {
+            const blob *a = &all[j];
+            int ha = a->y1 - a->y0 + 1;
+            if (j == i || a->x1 >= b->x0 || b->x0 - a->x1 > 4 * H) continue;
+            if (abs(a->y1 - b->y1) * 100 <= H * 12 && ha * 10 < H * 12 && ha * 10 > H * 8 && b->x0 - a->x1 < H * 13 / 10) break;
+            if (ha * 10 >= H * 7 && ha * 2 <= H * 7 && abs((a->y0 + a->y1) - (b->y0 + b->y1)) <= 3 * H) icon = 1;
+        }
+        if (j < m || !icon) continue;
+        for (k = 0; k < found; k++) if (b->x0 * 2 >= out[k].x && b->x1 * 2 < out[k].x + out[k].w && b->y0 * 2 >= out[k].y && b->y1 * 2 < out[k].y + out[k].h) break;
+        if (k < found) continue;
+        /* the ground: right above and below the digits */
+        memset(hist, 0, sizeof(hist));
+        for (x = b->x0 - H / 2, k = 0; x < b->x0 + 3 * H / 2; x++, k += 2) {
+            hist[im->px[(size_t)((b->y0 - 1 - H / 6) * 2) * im->stride + x * 2]]++;
+            hist[im->px[(size_t)((b->y1 + 1 + H / 6) * 2) * im->stride + x * 2]]++;
+        }
+        for (j = 0, off = 0; j < 256; j++) { off += hist[j]; if (off * 20 >= k) { lo = j; break; } }
+        for (j = 255, off = 0; j >= 0; j--) { off += hist[j]; if (off * 20 >= k) { hi = j; break; } }
+        g = (lo + hi) / 2;
+        if (hi - lo > 16 || (ink ? 170 - g : g - 100) < 40) continue;
+        /* a light message on a light map: next to the same grey, so once more with a finer eye */
+        for (k = 24, j = 1; k >= 8; k -= 16) {
+            if (!ground(im, b, g, k, ink ? 255 - g : g, &box)) break;
+            if ((j = foreign(im, b, g, k, &box)) != 1) break;
+        }
+        if (k < 8 || j) continue;
+        out[found].x = box.x0 * 2; out[found].y = box.y0 * 2;
+        out[found].w = (box.x1 - box.x0) * 2 + 1; out[found].h = (box.y1 - box.y0) * 2 + 1;
+        found++;
+    }
+    free(all);
+    return found;
+}
+
 /* the card's grey (3: a dark map, itself below 8, runs into a black card), and whether to cut off what touches it */
 static const struct { int light, limit, thin; } tries[] = {
     { 0, 3, 0 }, { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 },
@@ -1560,12 +1698,31 @@ static void try_white(wn_reader *r, const wn_image *im, wn_reading *best) {
     }
 }
 
+/* The writing first, then what is around it. As sure as a card with an outline it is only with an arrow in full view. */
+static void try_writing(wn_reader *r, const wn_image *im, int ink, wn_reading *best) {
+    wn_rect cards[MAX_CARDS];
+    wn_reading rd;
+    int i, n = find_writing(r, im, ink, cards, MAX_CARDS);
+    for (i = 0; i < n; i++) {
+        memset(&rd, 0, sizeof(rd));
+        rd.status = read_card(r, im, &cards[i], ink ? 0 : 1, BARE, &rd);
+        if (rd.status == WN_OK && best->status == WN_OK && !same_turn(&rd, best)) {
+            memset(best, 0, sizeof(*best));
+            snprintf(best->why, sizeof(best->why), "two cards");
+            best->status = WN_ODD_ICON;
+            return;
+        }
+        if (rd.status > best->status) *best = rd;
+    }
+}
+
 /* One way to find cards, and the best reading of them. Two cards with a turn: which one? Then none. */
 static void try_cards(wn_reader *r, const wn_image *im, int t, wn_reading *best) {
     wn_rect cards[MAX_CARDS];
     int radius[MAX_CARDS + 1], i, n;
     wn_reading rd;
     if (t == TRIES) { try_white(r, im, best); return; }
+    if (t > TRIES) { try_writing(r, im, t - TRIES - 1, best); return; }
     n = find_cards(r, im, tries[t].light, tries[t].limit, tries[t].thin, cards, radius, MAX_CARDS);
     for (i = 0; i < n; i++) {
         memset(&rd, 0, sizeof(rd));
@@ -1578,6 +1735,12 @@ static void try_cards(wn_reader *r, const wn_image *im, int t, wn_reading *best)
         }
         if (rd.status > best->status) *best = rd;
     }
+}
+
+static void look(wn_reader *r, const wn_image *im, int t, wn_reading *best) {
+    wn_status was = best->status;
+    try_cards(r, im, t, best);
+    if (best->status > was && best->status >= WN_ODD_ICON && best->card.w) { r->near = best->card; r->near_try = t; r->near_n = 0; }
 }
 
 static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
@@ -1602,12 +1765,16 @@ static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
         if (best->status == WN_OK) { r->next = t; return; }
     }
     if (k == r->ways) {                 /* the other ways in the next pictures; but a white card is looked for where one was */
-        if (r->near_try != TRIES || best->status >= WN_ODD_ICON) return;
-        r->near_try = 0;
-    } else r->next = 0;
-    if (best->status < WN_ODD_ICON) {
-        try_white(r, im, best);
-        if (best->status >= WN_ODD_ICON && best->card.w) { r->near = best->card; r->near_try = TRIES; r->near_n = 0; }
+        if (r->near_try < TRIES || best->status >= WN_ODD_ICON) return;
+        k = r->near_try; r->near_try = 0;
+        look(r, im, k, best);
+        return;
+    }
+    r->next = 0;
+    if (best->status < WN_ODD_ICON) look(r, im, TRIES, best);
+    for (t = TRIES + 1; t < TRIES + 3 && best->status != WN_OK; t++) {
+        if (!strcmp(best->why, "two cards")) return;
+        look(r, im, t, best);
     }
 }
 
@@ -1640,10 +1807,20 @@ int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
         if (best.status > WN_NO_TEXT) r->blurred = 0;
         if (best.status < WN_ODD_ICON || !strcmp(best.why, "two cards")) {
             memset(&best, 0, sizeof(best));
-            if (r->near.w) r->next = r->near_try % TRIES;
+            if (r->near.w) r->next = r->near_try < TRIES ? r->near_try : 0;
             r->near.w = 0;
             r->ox = r->oy = r->half = 0;
             whole_picture(r, im, &best);
+        } else if (best.status == WN_ODD_ICON) {
+            /* something with a distance, but no turn - the line with the arrival, say: the card may be elsewhere */
+            wn_reading odd = best;
+            wn_rect near = r->near;
+            int near_try = r->near_try, near_n = r->near_n;
+            memset(&best, 0, sizeof(best));
+            r->last_try = 0;
+            r->ox = r->oy = r->half = 0;
+            whole_picture(r, im, &best);
+            if (best.status != WN_OK) { best = odd; r->near = near; r->near_try = near_try; r->near_n = near_n; }
         }
     }
     if (best.status != WN_OK) { best.turn = WN_NONE; best.angle = 0; }

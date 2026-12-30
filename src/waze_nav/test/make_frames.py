@@ -375,6 +375,43 @@ def roads(im, rnd):
     return out
 
 
+def bare(rnd, font, kind, name, angle, num, unit):
+    """Cards without a whole outline: the right end cut off, a message as wide as the screen with the app's sign before the
+    arrow, a grey card on a ground of its own grey."""
+    day = rnd.random() < .5
+    im = draw_map(rnd, day)
+    if kind == "cut":
+        card(im, rnd, font, rnd.random() < .5, name, angle, num, unit)
+        x, y, w, h = im.info["card"][:4]
+        ImageDraw.Draw(im).rectangle((x + w - rnd.randint(4, 16), 0, W, H), fill=rnd.choice((0, 20)))
+        return im
+    s = rnd.uniform(.8, 1.2); size = lambda v: int(v * s)
+    d = ImageDraw.Draw(im)
+    if kind == "message":
+        x, y, w, h, bg, ink, dim, at = 10, rnd.randint(8, 40), W - 20, size(128), rnd.randint(222, 236), 8, 150, 180
+        d.rounded_rectangle((x, y, x + w, y + h), size(24), fill=bg)
+        a, b = x + size(28), y + size(30)
+        d.rounded_rectangle((a, b, a + size(68), b + size(68)), size(16), fill=165)
+        d.ellipse((a + size(14), b + size(16), a + size(54), b + size(50)), fill=255, outline=20, width=2)
+        d.text((x + size(236), y + size(104)), "Main Street", font=fonts(font, 400, size(38)), fill=ink, anchor="ls")
+        base = y + size(56)
+    else:                               # "blend"
+        bg, ink, dim, at = rnd.randint(50, 80), 250, bg_dim(rnd), 80
+        w, h = size(420), size(200); x, y = rnd.randint(20, W - w - 20), rnd.randint(20, H - h - 20)
+        im.paste(rnd.choice((130, 160)), (0, 0, W, H))
+        d.rounded_rectangle((x, y, x + w, y + h), size(24), fill=bg)
+        d.rectangle((x + w // 2, y + h - size(30), W, H), fill=bg + rnd.randint(-4, 4))
+        d.text((x + size(30), y + size(158)), "Main Street", font=fonts(font, 600, size(34)), fill=170, anchor="ls")
+        base = y + size(96)
+    draw = lambda big: draw_turn(big, name, angle, x + size(at), base - size(16), size(66), ink, dim, rnd)
+    draw(im)
+    d.text((x + size(at + 70), base), num + " " + unit, font=fonts(font, 600, size(46)), fill=ink, anchor="ls")
+    return im
+
+
+def bg_dim(rnd): return rnd.randint(120, 135)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("out"); p.add_argument("font")
@@ -386,6 +423,7 @@ def main():
     p.add_argument("--lanes", action="store_true", help="the lanes in place of the arrow")
     p.add_argument("--signs", action="store_true", help="other cards with a distance: a warning, a camera, police; no turn")
     p.add_argument("--roads", action="store_true", help="roads as dark as the card run into it")
+    p.add_argument("--bare", action="store_true", help="cards without a whole outline: cut off, a wide message, grey on grey")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -394,6 +432,12 @@ def main():
         if a.negative:
             im, kind = negative(rnd, a.font, i)
             truth.append("none|0|0|" + kind)
+        elif a.bare:
+            name, kind = NAMES[i % len(NAMES)], ("cut", "message", "blend")[i % 3]
+            angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 0
+            num, unit, m = distance(rnd)
+            im = bare(rnd, a.font, kind, name, angle, num, unit)
+            truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, kind))
         elif a.signs:
             num, unit, m = distance(rnd)
             day, sign = rnd.random() < .5, SIGNS[i % len(SIGNS)]

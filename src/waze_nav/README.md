@@ -56,7 +56,7 @@ sh test.sh                     # filter and state file
 sh test.sh Inter.ttf           # and the reader, on pictures it draws itself (python3 with Pillow, numpy, av); the set
                                # `more` holds shapes that real captures showed the reader had wrong, `lanes` the lanes in
                                # place of the arrow, `signs` cards with a distance and no turn, `roads` dark roads that
-                               # run into the card
+                               # run into the card, `bare` cards without a whole outline
 python3 test/drive.py WAZE_NAV Inter.ttf [--soak 3600]    # the whole program against a phone that writes as well
 python3 test/jar_parser.py UNIT                            # records read back by the parser of CarPlayClusterIntegration
 ```
