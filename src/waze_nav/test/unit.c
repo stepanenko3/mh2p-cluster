@@ -172,6 +172,9 @@ static void state_tests(void) {
     n = phone_text(b, sizeof(b), "Google Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google loads");
     n = phone_text(b, sizeof(b), "Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Apple Maps");
     n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\nslot_count:n:0\ncurrent_slot:n:-1\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "no session");
+    /* beta 8's dio_manager wrapper: every new CarPlay connection starts with these two lines, over ours as well */
+    n = phone_text(b, sizeof(b), "Waze", "x", 0, 0); phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t); OK(wn_state_poll(&s) == WN_ST_OURS, "ours before a new connection");
+    n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "a new connection");
     n = phone_text(b, sizeof(b), "Waze", "x", 0, 0); phone_put(fd, b, n - 5); OK(wn_state_poll(&s) == WN_ST_NONE, "half a record");
     /* ours over a longer one: seen */
     phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t);
