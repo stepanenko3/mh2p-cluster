@@ -16,6 +16,7 @@ If your car is missing, please open an [issue](https://github.com/CrEaK/mh2p-clu
 | A6 C8 | `MH2p_ER_AUG35_P2873` | not reported | ✓, the picture smears at times ([#4](https://github.com/CrEaK/mh2p-cluster/issues/4)) | Lucain872 |
 | A6 C8 55 TFSI e 2020 | `MH2p_ER_AUG35_P2873` | ✓ wireless, beta 6 | not reported | yh49fnkzmh-design ([#30](https://github.com/CrEaK/mh2p-cluster/issues/30)) |
 | A6 C8 2019, right-hand drive | `MH2p_ER_AUG35_P2873` | ✓ beta 7, with Google Maps and Apple Maps; the phone's turn in Audi's box, recent calls and favourites work | not reported | Cankocc ([#56](https://github.com/CrEaK/mh2p-cluster/issues/56)) |
+| A6 Allroad C8 2019 | `MH2p_ER_AUG35_P2873` | ✓ wireless and by cable, beta 6, with Google Maps and Waze; the map stutters slightly | not reported | pixosk ([#67](https://github.com/CrEaK/mh2p-cluster/issues/67)) |
 | A6 C8 2018, small display between analogue dials (no full virtual cockpit) | `MH2p_ER_AUG33_P2711` | not tested (Android phone only) | ✓ with the picture moved in `config_overrides.txt` (`gal_h264.panX=0.35`, `gal_h264.panY=0.32`); tested with a build from October, not with beta 5 | DANNYB |
 
 ## A7 (C8)
@@ -36,6 +37,12 @@ If your car is missing, please open an [issue](https://github.com/CrEaK/mh2p-clu
 | Car | MMI software | CarPlay map | Android Auto map | Reported by |
 |---|---|---|---|---|
 | RS6 C8 2020, head-up display | `MH2p_ER_AUG35_P2873` | not reported | ✓ by cable, beta 7, also in the RS view; the turns on the head-up display work | h3lp1ngh4nd ([#60](https://github.com/CrEaK/mh2p-cluster/issues/60)) |
+
+## A8 (D5)
+
+| Car | MMI software | CarPlay map | Android Auto map | Reported by |
+|---|---|---|---|---|
+| A8 D5 | `MH2p_ER_AUG35_P2873` | not reported | ✓ with an AAWireless adapter, with Google Maps; also runs without the cockpit map | tebalto ([#48](https://github.com/CrEaK/mh2p-cluster/issues/48)) |
 
 ## S8 (D5)
 
@@ -78,6 +85,7 @@ If your car is missing, please open an [issue](https://github.com/CrEaK/mh2p-clu
 | Q8 2019 | not stated | ✓ | not reported | Eazyeric911 |
 | Q8 2019, head-up display | P2711 | ✓ wireless; beta 6: turn animation on the head-up display, CarPlay calls in the cockpit | not reported | Alex1907 |
 | Q8 2020, no head-up display | `MH2p_ER_AUG35_P2711` (as reported, noted before a software update) | ✓ wireless, beta 6 | not reported | mariusmonoranu-sys ([#52](https://github.com/CrEaK/mh2p-cluster/issues/52)) |
+| Q8 2019, head-up display, with the Q3 Team mod installed | `MH2p_ER_AUG35_P2873` | switched off by the installer on this unit | ✓ with an AAWireless adapter, beta 7, with Google Maps and Waze; fills the cockpit only after replacing `"letter"` with `"fill"` in `cluster_config.json`, and shows in night mode only | dimitrov ([#68](https://github.com/CrEaK/mh2p-cluster/issues/68)) |
 
 ## Known not to work
 
@@ -90,3 +98,5 @@ The turn box, the head-up display arrow and the flag have run on fewer cars: the
 The beta 6 parts have run on fewer cars still: CarPlay calls in the cockpit on the development A6 (P2711), Alex1907's Q8 (P2711) and tester-02's S6 (P2873), CarPlay beside the parking sensors on the development A6 only, the turn animation on that A6 and on the head-up displays of tester-02's S6 (P2873) and Alex1907's Q8 (P2711). Reports from other cars are very welcome.
 
 The beta 7 parts, likewise: each one is listed in the README under [What you get](../README.md#what-you-get) with the cars it ran on. Several have run on one car only, and the rear view with *Auto Park Camera* only on the computer.
+
+The beta 8 parts have run on the development A6 (P2711) and, as release candidates, on tester-02's S6 and FranzMaier's car (both P2873, with the head-up display; CarPlay by cable there on one drive with FranzMaier), except where the README says otherwise under [What you get](../README.md#what-you-get).
