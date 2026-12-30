@@ -148,7 +148,10 @@ static void state_tests(void) {
     OK(a1.st_ino == a2.st_ino && a2.st_size >= a1.st_size, "in place, never shorter");
     OK(wn_state_poll(&s) == WN_ST_OURS, "ours");
     slurp(c, sizeof(c));
-    OK(strstr(c, "source_supports_rg:n:1") && !strstr(c, "source_supports_rg:n:0") && strstr(c, "slot_0_type:n:2\n") && strstr(c, "distance_remaining:n:4200"), "record: %s", c);
+    OK(strstr(c, "source_supports_rg:n:1") && !strstr(c, "source_supports_rg:n:0") && strstr(c, "slot_0_type:n:2\n"), "record: %s", c);
+    /* seen in a car: Waze's record keeps the time and distance to the destination of the Google route before it, and Waze never
+     * renews them; the JAR adds the time to the clock. Not named, the JAR would go on with the last ones it had. */
+    OK(strstr(c, "\ndistance_remaining:n:0\n") && strstr(c, "\ntime_remaining:n:0\n"), "no arrival of another route: %s", c);
     OK(wn_state_clear(&s) == 0, "taken back"); slurp(c, sizeof(c));
     OK(!strncmp(c, b, (size_t)n) && strspn(c + n, "\n") == strlen(c + n), "the phone's record again");
     OK(wn_state_poll(&s) == WN_ST_FREE, "free again");

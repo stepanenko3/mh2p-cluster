@@ -114,9 +114,10 @@ int wn_state_record(const wn_state *s, const wn_shown *t, char *buf, int n) {
     k = snprintf(buf, (size_t)n, MARK "session_active:b:true\nsource_supports_rg:n:1\nroute_state:n:1\n"
                  "dist_to_maneuver:n:%ld\nslot_count:n:1\ncurrent_slot:n:0\nslot_0_type:n:%d\nslot_0_iap_idx:n:%d\n"
                  "slot_0_driving_side:n:%d\nslot_0_junction_type:n:%d\nslot_0_exit_angle:n:%d\n%s"
-                 "lane_active:b:false\ndistance_remaining:n:%d\ntime_remaining:n:%d\n",
-                 (t->meters < 1 ? 1 : t->meters) + (s->nudge && !(t->turn == WN_ARRIVE && t->meters == 70)), type, t->id, side, jt, a, road,
-                 number(s->last, "distance_remaining", 0), number(s->last, "time_remaining", 0));
+                 /* no arrival: Waze never renews the phone's, and after another app's route it is that one's. Left out, the
+                  * JAR would go on repeating the last it had; at nothing it stops. */
+                 "lane_active:b:false\ndistance_remaining:n:0\ntime_remaining:n:0\n",
+                 (t->meters < 1 ? 1 : t->meters) + (s->nudge && !(t->turn == WN_ARRIVE && t->meters == 70)), type, t->id, side, jt, a, road);
     return k > 0 && k < n ? k : -1;
 }
 
