@@ -2,14 +2,14 @@
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
     python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes |
-                           --roads | --bare | --messages]
+                           --roads | --bare | --glass | --half | --messages]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
 """
 import argparse, math, os, random
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 SS = 4                      # drawn larger, then shrunk
 W, H = 960, 440             # the part of the 1920x720 picture around the card
@@ -19,6 +19,9 @@ def arc(cx, cy, r, a0, a1, n=24):
     """angles in degrees, 0 up, clockwise"""
     return [(cx + r * math.sin(math.radians(a0 + (a1 - a0) * i / n)),
              cy - r * math.cos(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+
+HALF = ("half right", "half left", "wave", "zigzag", "step", "corner")
 
 
 def turn_shape(name, angle=0):
@@ -44,6 +47,14 @@ def turn_shape(name, angle=0):
         return arc(0, .28, .26, 150, -90) + [(-.26, .75)], []
     if name == "open ring":             # three quarters round, the rest not visible
         return [(0, 1), (0, .68)] + arc(0, .42, .26, 180, 450, 40) + [(.36, .42)], []
+    if name in HALF:                    # a small roundabout of which only the way through shows, and lines that only look like it
+        m, k, end = (-1 if name.endswith("left") else 1), .2, [(0, .3), (0, .24)]
+        if name.startswith("half"): mid = arc(0, .54, k, 180, 0)
+        elif name == "wave": mid = arc(0, .7, .15, 180, 0) + arc(0, .4, .15, 180, 360)
+        elif name == "zigzag": mid = [(0, .82), (.24, .66), (-.2, .5), (0, .32)]
+        elif name == "step": mid = [(0, .72), (.24, .72), (.24, .36), (0, .36)]
+        else: mid = [(0, .8), (.42, .56), (0, .32)]                     # corner
+        return [(m * x, y) for x, y in [(0, 1)] + mid + end], []
     if name == "roundabout":
         c, r = (0, .42), .26
         # right-hand traffic: in at the bottom (180), counter-clockwise to the exit
@@ -159,6 +170,58 @@ def draw_map(rnd, day):
         d.line(a, fill=road, width=rnd.randint(3, 13), joint="curve")
     d.line([(rnd.randint(0, W), H), (rnd.randint(0, W), rnd.randint(0, H)), (rnd.randint(0, W), 0)], fill=170, width=14, joint="curve")
     return im
+
+
+def glass(rnd, font, name, angle, num, unit):
+    """What the phone draws over the cockpit's map: a card that lets a little of the map through, its edge a line of one
+    pixel, by day as white as the land around it; the arrival's line in a card of its own under it."""
+    day = rnd.random() < .6
+    im = Image.new("L", (W, H), 251 if day else 42)
+    d = ImageDraw.Draw(im)
+    for _ in range(rnd.randint(8, 20)):
+        a = [(rnd.randint(-50, W + 50), rnd.randint(-50, H + 50)) for _ in range(rnd.randint(2, 4))]
+        if rnd.random() < .4 and len(a) > 2: d.polygon(a, fill=rnd.choice((227, 219, 232)) if day else rnd.choice((50, 64, 90)))
+        else: d.line(a, fill=rnd.choice((227, 193, 212)) if day else rnd.choice((75, 90, 105)), width=rnd.randint(3, 26), joint="curve")
+    ink, base, k = (0, 250, .06) if day else (255, 58, .12)
+    dim = rnd.choice((40, 24, 4, 0))        # the roads not to take: hardly to be seen on most of these cards
+    cw, street = rnd.choice((426, 480)), rnd.random() < .7
+    ch = rnd.choice((176, 186, 208)) if street else rnd.choice((76, 118))
+    x, y = rnd.randint(4, W - cw - 4), rnd.randint(4, H - ch - 180)
+    im = im.convert("F")
+    for n, (h, top) in enumerate(((ch, y), (58, y + ch + rnd.randint(40, 110)))):
+        rad = min(h // 2, 52)
+        under = np.asarray(im.crop((x, top, x + cw, top + h)).convert("L").filter(ImageFilter.GaussianBlur(18)), float)
+        big = Image.new("L", (cw * SS, h * SS), 0)
+        ImageDraw.Draw(big).rounded_rectangle((0, 0, cw * SS - 1, h * SS - 1), rad * SS, fill=255)
+        mask = np.asarray(big.resize((cw, h), Image.BOX), float) / 255
+        inner = Image.new("L", (cw * SS, h * SS), 0)
+        ImageDraw.Draw(inner).rounded_rectangle((SS, SS, (cw - 1) * SS - 1, (h - 1) * SS - 1), (rad - 1) * SS, fill=255)
+        line = mask - np.asarray(inner.resize((cw, h), Image.BOX), float) / 255
+        ground = base + (under - (246 if day else 48)) * k
+        was = np.asarray(im.crop((x, top, x + cw, top + h)), float)
+        edge = was * (.75 if day else 1.15)                     # by day hardly any at the top and the foot
+        if day: edge[:2] = was[:2] * .925; edge[-2:] = was[-2:] * .925
+        out = was * (1 - mask) + ground * (mask - line) + edge * line
+        sheet = Image.new("L", (cw * SS, h * SS), 0)            # the ink's share, so that it can be pale
+        sd, bold = ImageDraw.Draw(sheet), lambda z: fonts(font, 600, z * SS)
+        if n:
+            sd.text((cw * SS // 2, h * SS // 2), "15:%02d ETA   %d min   %.1f km" % (rnd.randint(10, 59), rnd.randint(2, 40), rnd.uniform(1, 30)), font=bold(26), fill=255, anchor="mm")
+        else:
+            cy = 62 if street else h // 2
+            sd.text((112 * SS, (cy + 13) * SS), num + " " + unit, font=bold(36), fill=255, anchor="ls")
+            if street:
+                for i, t in enumerate(("Main Street", "Old Bridge > Harbour")[:1 if h < 200 else 2]): sd.text((33 * SS, (cy + 62 + i * 33) * SS - 6), t, font=bold(28), fill=255, anchor="ls")
+            if name == "number":        # three arcs, each fading out to its end
+                r = 20
+                for a in range(3):
+                    for t in range(0, 88, 2):
+                        sd.arc([(60 - r) * SS, (cy - r) * SS, (60 + r) * SS, (cy + r) * SS], 40 + a * 120 + t, 43 + a * 120 + t, fill=int(255 * min(1, max(.02, (t - 22) / 30.))), width=7 * SS)
+                sd.text((60 * SS, cy * SS), str(angle), font=fonts(font, 400, 22 * SS), fill=255, anchor="mm")
+            else: draw_turn(sheet, name, angle, 60 * SS, cy * SS, 50 * SS, 255, dim, rnd)
+        share = np.asarray(sheet.resize((cw, h), Image.BOX), float) / 255
+        out = out * (1 - share) + ink * share
+        im.paste(Image.fromarray(out.astype(np.float32)), (x, top))
+    return Image.fromarray(np.clip(np.round(np.asarray(im)), 0, 255).astype(np.uint8))
 
 
 def fonts(path, weight, size):
@@ -461,6 +524,8 @@ def main():
     p.add_argument("--signs", action="store_true", help="other cards with a distance: a warning, a camera, police; no turn")
     p.add_argument("--roads", action="store_true", help="roads as dark as the card run into it")
     p.add_argument("--bare", action="store_true", help="cards without a whole outline: cut off, a wide message, grey on grey")
+    p.add_argument("--glass", action="store_true", help="the phone's cockpit cards: a little of the map shines through, the arrival's line below")
+    p.add_argument("--half", action="store_true", help="a small roundabout without its dim half, and lines that look like it")
     p.add_argument("--messages", action="store_true", help="messages on glass over another app")
     a = p.parse_args()
     rnd = random.Random(a.seed)
@@ -482,6 +547,17 @@ def main():
             num, unit, m = distance(rnd)
             im = bare(rnd, a.font, kind, name, angle, num, unit)
             truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, kind))
+        elif a.glass:
+            name = (NAMES + ["number", "half right"])[i % (len(NAMES) + 2)]
+            angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + rnd.randint(0, 6) if name == "number" else 0
+            num, unit, m = distance(rnd)
+            im = glass(rnd, a.font, name, angle, num, unit)
+            truth.append("%s|%d|%d|%s %s|%s" % ({"number": "exit_number", "half right": "roundabout"}.get(name, name), angle, m, num, unit, name))
+        elif a.half:
+            name = HALF[i % len(HALF)]
+            num, unit, m = distance(rnd)
+            im = card(draw_map(rnd, rnd.random() < .5), rnd, a.font, a.light, name, 0, num, unit, tall=rnd.random() < .5)
+            truth.append("%s|0|%d|%s %s|%s" % (("roundabout", m, num, unit, name) if name.startswith("half") else ("none", 0, num, unit, name)))
         elif a.signs:
             num, unit, m = distance(rnd)
             day, sign = rnd.random() < .5, SIGNS[i % len(SIGNS)]

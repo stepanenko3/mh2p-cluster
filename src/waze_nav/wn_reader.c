@@ -325,9 +325,17 @@ static void erode(wn_reader *r, int w, int h, int thin) {
 
 #define EVEN 2
 static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, int thin, wn_rect *out, int *radius, int max) {
-    int w = im->w / 2, h = im->h / 2, x, y, n, i, found = 0, shape;
+    int w = im->w / 2, h = im->h / 2, x, y, n, i, found = 0, shape, fine = 0;
     blob *all;
     if (!r->half) { need(r, im, 0, 0, im->w, im->h, 2); r->half = 1; }
+    if (light) {
+        /* a white card on a white map ends in a grey line of one pixel, so none of the four may be missed; but all of them
+         * are fetched only if there is white enough for a card */
+        for (n = 0, y = 0; y < h; y++) for (x = 0; x < w; x++) n += im->px[(size_t)(y * 2) * im->stride + x * 2] >= 238;
+        fine = n >= 700;
+        if (light == 1 && !fine) return 0;
+        if (fine) need(r, im, 0, 0, im->w, im->h, 1);
+    }
     for (y = 0; y < h; y++) {
         const uint8_t *s = im->px + (size_t)(y * 2) * im->stride;
         uint8_t *m = r->mask + (size_t)y * w;
@@ -335,9 +343,13 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
             /* no step to the next pixel right and below: a card of any grey, also one that lets the map through */
             const uint8_t *u = y + 1 < h ? s + 2 * im->stride : s;
             for (x = 0; x + 1 < w; x++) m[x] = abs(s[x * 2] - s[x * 2 + 2]) <= limit && abs(s[x * 2] - u[x * 2]) <= limit;
+            if (fine) for (u = s + im->stride, x = 0; x + 1 < w; x++) m[x] &= abs(s[x * 2] - s[x * 2 + 1]) <= limit && abs(s[x * 2] - u[x * 2]) <= limit;
             m[w - 1] = 0;
         }
-        else if (light) for (x = 0; x < w; x++) m[x] = s[x * 2] >= limit;
+        else if (light) {
+            const uint8_t *u = s + im->stride;
+            for (x = 0; x < w; x++) m[x] = s[x * 2] >= limit && s[x * 2 + 1] >= limit && u[x * 2] >= limit && u[x * 2 + 1] >= limit;
+        }
         else       for (x = 0; x < w; x++) m[x] = s[x * 2] <= limit;
     }
     if (thin) erode(r, w, h, thin);
@@ -801,7 +813,7 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
     int i, j, x, y;
     for (i = 0; i < k; i++) {
         int h = b[i].y1 - b[i].y0 + 1, w = b[i].x1 - b[i].x0 + 1, cx = (b[i].x0 + b[i].x1) / 2, cy = (b[i].y0 + b[i].y1) / 2;
-        int hit = 0, near = 1 << 20, away = 0, clear = 1;
+        int hit = 0, near = 1 << 20, away = 0, clear = 1, seen = 0, arcs = 0, gap = 0, none = 0;
         const char *t;
         if (!beside(&b[i], line, H, above) || h * 100 < H * 38 || h > H || w > h) continue;
         for (j = 0; j < 16; j++) {
@@ -814,14 +826,19 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
                      && contrast(s, x, y) * 5 > s->peak ? n : 0;
             }
             if (!on) continue;
-            hit++;
+            hit++; seen |= 1 << j;
             if (on < near) near = on;
             if (on > away) away = on;
             /* card again beyond the ring: a disc or a letter's neighbours are no ring */
             x = (int)(cx + sx * (on + h * 3 / 4) + .5); y = (int)(cy + sy * (on + h * 3 / 4) + .5);
             if (x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && contrast(s, x, y) * 8 > s->peak) clear = 0;
         }
-        if (hit < 9 || !clear || (away - near) * 100 > h * 45) continue;
+        /* on a white card less of the arcs shows, as their ends fade out: then there are the three of them all round */
+        for (j = 0; j < 32; j++) {
+            if (seen >> (j & 15) & 1) { if (none && j >= 16) arcs++; none = 0; }
+            else if (++none > gap) gap = none;
+        }
+        if (hit < (arcs == 3 && gap <= 3 ? 7 : 9) || !clear || (away - near) * 100 > h * 45) continue;
         t = glyph(s, &b[i], 100, 0, IN_RING);
         return t && t[0] > '0' ? t[0] - '0' : -1;
     }
@@ -1074,6 +1091,49 @@ static void evenness(const wn_reader *r, int stroke, spot tip, int *most, int *l
     }
 }
 
+/* Does the way leave the straight line from s0 to the tip for one half of a ring, its middle on that line, and come back
+ * to it? Every piece of the way is either on the line, below or above the ring, or as far from the middle as the others. */
+static int half_ring(const wn_reader *r, int far, int stroke, spot s0, spot tip) {
+    double m = 0, cy = 0, side = 0, R;
+    int i, n = 0, k = 0, low = 0, high = 0, step = stroke * 3 / 2;
+#define ASIDE(p) ((p).x - s0.x - (tip.x - s0.x) * (s0.y - (p).y) / (s0.y - tip.y))
+    if (s0.y - tip.y < 1) return 0;
+    for (i = 0; i + step <= far; i += step) {
+        spot p = band(r, i, i + step);
+        if (p.n && fabs(ASIDE(p)) > m) { m = fabs(ASIDE(p)); side = ASIDE(p) > 0 ? 1 : -1; }
+    }
+    /* its middle's height: that of what lies furthest aside, all of it */
+    for (i = 0; i + step <= far; i += step) {
+        spot p = band(r, i, i + step);
+        if (p.n && side * ASIDE(p) > .9 * m) { cy += p.y; k++; }
+    }
+    if (!k) return 0;
+    cy /= k; R = m;
+    if (R < 1.1 * stroke || R > 2.6 * stroke) return 0;
+    if (s0.y - cy < R + .4 * stroke || cy - tip.y < R + stroke) return 0;       /* a straight end below, and one above with the head */
+    for (i = 0; i + step <= far; i += step) {
+        spot p = band(r, i, i + step);
+        double a = p.n ? side * ASIDE(p) : 0, d;
+        if (!p.n) continue;
+        if (a < -.45 * stroke) return 0;                                        /* the other side */
+        if (fabs(p.y - cy) > R + .5 * stroke) { if (a > .6 * stroke) return 0; continue; }
+        if (fabs(p.y - cy) > R - .5 * stroke) continue;                         /* where line and ring meet */
+        d = sqrt(a * a + (p.y - cy) * (p.y - cy));
+        if (fabs(d - R) > .4 * stroke) return 0;
+        if (p.y > cy) low++; else high++;
+        n++;
+    }
+#undef ASIDE
+    /* nothing lies farther from the middle than the ring's outer edge: a step's corners do (.80 of
+     * the line's width beyond R and more, the ring .71 and less) */
+    s0.x += (tip.x - s0.x) * (s0.y - cy) / (s0.y - tip.y);
+    EACH_INK(r, k, i) {
+        double x = r->px[i] - s0.x, y = r->py[i] - cy;
+        if (fabs(y) <= R && sqrt(x * x + y * y) > R + .76 * stroke) return 0;
+    }
+    return n >= 3 && low && high;
+}
+
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
@@ -1188,7 +1248,13 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
                 double t = p.n && s0.y - tip.y > 1 ? fabs(p.x - s0.x - (tip.x - s0.x) * (s0.y - p.y) / (s0.y - tip.y)) : 0;
                 if (t > bow) bow = t;
             }
-            if (bow > .8 * stroke) return odd(out, "straight on, but not a straight line");
+            if (bow > .8 * stroke) {
+                /* a small roundabout whose dim half does not show on a see-through card: half a ring between two straight ends */
+                if (!half_ring(r, far, stroke, s0, tip)) return odd(out, "straight on, but not a straight line");
+                out->turn = WN_ROUNDABOUT;
+                out->angle = 0;
+                return WN_OK;
+            }
             /* its head is at its tip, .5 of the height and less; of lights one above the other any can be the widest */
             if (head.y - tip.y > .6 * h) return odd(out, "a head far from its tip");
             out->turn = WN_STRAIGHT;
@@ -1805,7 +1871,7 @@ static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out,
 
 /* the card's grey (3: a dark map, itself below 8, runs into a black card), and whether to cut off what touches it */
 static const struct { int light, limit, thin; } tries[] = {
-    { 0, 3, 0 }, { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 },
+    { 0, 3, 0 }, { 0, 8, 0 }, { 0, 20, 0 }, { 0, 34, 0 }, { 1, 250, 0 }, { 1, 238, 0 }, { 1, 243, 0 },
     { 0, 8, 3 }, { 0, 20, 3 }, { EVEN, 3, 0 }, { EVEN, 2, 1 } };
 #define TRIES (int)(sizeof(tries) / sizeof(tries[0]))
 

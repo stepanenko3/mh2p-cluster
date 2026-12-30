@@ -19,7 +19,7 @@ $CC $F $SAN test/screen.c -o "$OUT/screen"
 N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
-gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen lights "--signs --count 400" 717 & gen roads --roads 18 & gen bare --bare 19 & gen messages --messages 20 & wait
+gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen lights "--signs --count 400" 717 & gen roads --roads 18 & gen bare --bare 19 & gen messages --messages 20 & gen half --half 21 & gen glass --glass 22 & wait
 rc=0
 for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
 # lanes in place of the arrow: some are drawn too faint to tell apart, those are left alone
@@ -30,4 +30,8 @@ for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$O
 "$PYTHON" test/score.py "$OUT/bare" "$OUT/read" --need=80 || rc=1
 # messages on glass over another app, the ground of another grey at every end; what counts is that none is read wrong
 "$PYTHON" test/score.py "$OUT/messages" "$OUT/read" --need=75 || rc=1
+# a small roundabout of which only the bright way through shows, among lines that only look like it
+"$PYTHON" test/score.py "$OUT/half" "$OUT/read" --need=90 || rc=1
+# the phone's own cockpit cards, white on a white map as well; the ring of a roundabout is hardly drawn on some
+"$PYTHON" test/score.py "$OUT/glass" "$OUT/read" --need=90 --ring-unseen || rc=1
 exit $rc
