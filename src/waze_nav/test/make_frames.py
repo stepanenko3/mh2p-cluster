@@ -533,6 +533,7 @@ def main():
     p.add_argument("--half", action="store_true", help="a small roundabout without its dim half, and lines that look like it")
     p.add_argument("--glow", action="store_true", help="the same by day, the route shining through beside the arrow")
     p.add_argument("--messages", action="store_true", help="messages on glass over another app")
+    p.add_argument("--poor", action="store_true", help="any of them as a worse screen shows it: white at 235, dimmed, blurred")
     a = p.parse_args()
     rnd = random.Random(a.seed)
     os.makedirs(a.out, exist_ok=True)
@@ -612,6 +613,11 @@ def main():
                       {"m": "м", "km": "км"}[unit] if cyr else unit)
             if a.roads: im = roads(im, rnd)
             truth.append("%s|%d|%d|%s %s|%s" % (name, angle, m, num, unit, ",".join(map(str, im.info["card"]))))
+        if a.poor:
+            dim = rnd.uniform(.5, .95)
+            if i // 3 % 3 == 0: im = im.point(lambda z: 16 + int(z * 219 / 255 + .5))
+            elif i // 3 % 3 == 1: im = im.point(lambda z: int(z * dim))
+            else: im = im.filter(ImageFilter.GaussianBlur(rnd.uniform(.6, 1)))
         frames.append(np.array(im))
     if a.h264:
         for k in range(0, len(frames), 12):

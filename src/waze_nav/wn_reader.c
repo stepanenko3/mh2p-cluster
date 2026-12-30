@@ -45,6 +45,7 @@ struct wn_reader {
     wn_fill fill; void *who;    /* see wn_reader_fill() */
     int ox, oy, half;           /* where the part looked at lies in the picture; half: every second pixel of it is there */
     int white;                  /* of those the ones as light as a white card, plus one; 0: not counted yet */
+    int pale;                   /* the picture's white is this much below 255: a video of the smaller range, a dimmed one */
     int ways, next;             /* of the ways to find a card: how many per picture, the next one's turn */
     int lane;                   /* the arrow being read is one of the lanes */
     /* icon work space */
@@ -333,9 +334,21 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
         /* a white card on a white map ends in a grey line of one pixel, so none of the four may be missed; but all of them
          * are fetched only if there is white enough for a card */
         if (!r->white) {
-            for (n = 0, y = 0; y < h; y++) { const uint8_t *s = im->px + (size_t)(y * 2) * im->stride; for (x = 0; x < w; x++) n += s[x * 2] >= 238; }
-            r->white = n + 1;
+            int hist[256], top = 0, some = 0;
+            for (y = n = 0; y < h; y++) {
+                const uint8_t *s = im->px + (size_t)(y * 2) * im->stride;
+                for (x = 0; x < w; x++) { n += s[x * 2] >= 238; some += s[x * 2] >= 110; }
+            }
+            r->white = n + 1; r->pale = 0;
+            /* no such white: then the picture's own, if it has a card's worth of anything light */
+            if (r->white <= 700 && some >= 699) {
+                memset(hist, 0, sizeof(hist));
+                for (y = 0; y < h; y++) { const uint8_t *s = im->px + (size_t)(y * 2) * im->stride; for (x = 0; x < w; x++) hist[s[x * 2]]++; }
+                for (i = 237; n < 700 && i > 0; i--) { n += hist[i]; top = i; }
+                if (top >= 110) { r->pale = 251 - top; r->white = n + 1; }
+            }
         }
+        if (light == 1) limit -= r->pale;
         fine = r->white > 700;
         if (light == 1 && !fine) return 0;
         if (fine) need(r, im, 0, 0, im->w, im->h, 1);
@@ -820,7 +833,7 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
     int i, j, x, y;
     for (i = 0; i < k; i++) {
         int h = b[i].y1 - b[i].y0 + 1, w = b[i].x1 - b[i].x0 + 1, cx = (b[i].x0 + b[i].x1) / 2, cy = (b[i].y0 + b[i].y1) / 2;
-        int hit = 0, near = 1 << 20, away = 0, clear = 1, seen = 0, arcs = 0, gap = 0, none = 0;
+        int hit = 0, near = 1 << 20, away = 0, clear = 1, seen = 0, arcs = 0, gap = 0, none = 0, letters = 0;
         const char *t;
         if (!beside(&b[i], line, H, above) || h * 100 < H * 38 || h > H || w > h) continue;
         for (j = 0; j < 16; j++) {
@@ -840,12 +853,19 @@ static int ring_number(const sheet *s, const blob *b, int k, const blob *line, i
             x = (int)(cx + sx * (on + h * 3 / 4) + .5); y = (int)(cy + sy * (on + h * 3 / 4) + .5);
             if (x >= 0 && y >= 0 && x < s->card.w && y < s->card.h && contrast(s, x, y) * 8 > s->peak) clear = 0;
         }
-        /* on a white card less of the arcs shows, as their ends fade out: then there are the three of them all round */
+        /* on a white card less of the arcs shows, as their ends fade out: then there are the three of them all round,
+         * and where still less shows, all of it at the very same distance */
         for (j = 0; j < 32; j++) {
             if (seen >> (j & 15) & 1) { if (none && j >= 16) arcs++; none = 0; }
             else if (++none > gap) gap = none;
         }
-        if (hit < (arcs == 3 && gap <= 3 ? 7 : 9) || !clear || (away - near) * 100 > h * 45) continue;
+        if (hit < (arcs == 3 && (gap <= 3 || (gap == 4 && (away - near) * 8 <= h)) ? 7 : 9) || !clear || (away - near) * 100 > h * 45) continue;
+        /* the ring has room in the card: a figure cut off by its edge has ink all round as well, its own */
+        if (cx < near || cy < near || cx + near >= s->card.w || cy + near >= s->card.h) continue;
+        /* nor is a letter between two others, the i of "min": they stand on its line, a ring's arcs all round at one distance */
+        for (j = 0; j < k; j++)
+            letters += j != i && abs(b[j].y1 - b[i].y1) <= 1 + h / 12 && b[j].x0 < b[i].x1 + h && b[j].x1 > b[i].x0 - h;
+        if (letters > 1 || (letters && (away - near) * 100 > h * 25)) continue;
         t = glyph(s, &b[i], 100, 0, IN_RING);
         return t && t[0] > '0' ? t[0] - '0' : -1;
     }
@@ -1141,6 +1161,14 @@ static int half_ring(const wn_reader *r, int far, int stroke, spot s0, spot tip)
     return n >= 3 && low && high;
 }
 
+/* That small roundabout, its arrow's end where the way ends: a small one's bend can pass for an open head's middle. */
+static int small_ring(wn_reader *r, int far, int stroke, int h, spot s0) {
+    int at = 0, widest = widest_part(r, far, stroke, &at);
+    spot tip = band(r, far - 4, far), head = band(r, at - 2, at + 3);
+    if (widest < 2 * stroke * 145 / 100 || far - at < stroke * 3 * 6 / 10) return 0;
+    return fabs(tip.x - s0.x) <= .12 * h && fabs(heading(tip.x - head.x, tip.y - head.y)) <= 20 && half_ring(r, far, stroke, s0, tip);
+}
+
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
@@ -1176,6 +1204,7 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     if (o.round && (exit_head(r, far, stroke, &o, &head, &tip) || exit_mirror(r, w, fh, stroke, &o, s0.x, &head, &tip))) open = 2;
     else if (barbs(r, w, fh, far, stroke, &head, &tip)) open = 1;
     else open = !o.round && head_axis(r, w, fh, far, stroke, &head, &tip) ? 2 : 0;
+    if (open && !ring && small_ring(r, far, stroke, h, s0)) { out->turn = WN_ROUNDABOUT; out->angle = 0; return WN_OK; }
     /* the head: where the shape is widest in the last part of the way */
     if (!open) widest = widest_part(r, far, stroke, &wide_at);     /* a slanted front counts more than its width */
     if (!open) {
@@ -1617,6 +1646,14 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
                             t = turn_of(r, fw, fh, ic.y0 - y0, ic.y1 - y0, H, 2, out);
                         }
                     }
+                    /* an arrow is drawn in the writing's ink all over (.60 of it and more, its edges aside); of a grey car
+                     * with black wheels .26 is */
+                    if (t == WN_OK) {
+                        int full = 0, whole = 0;
+                        for (y = ic.y0; y <= ic.y1; y++) for (x = ic.x0; x <= ic.x1; x++)
+                            if (r->label[(size_t)y * c->w + x] == id) { whole++; full += contrast(&s, x, y) * 4 >= s.peak * 3; }
+                        if (full * 100 < whole * 45) { t = odd(out, "too pale for an arrow"); break; }
+                    }
                     /* an arrow is 1.7 times as high as the digits or more, only of a roundabout less may be bright */
                     if (t == WN_OK && out->turn != WN_ROUNDABOUT && (sign || bh * 10 < H * 14)) {
                         t = odd(out, sign ? "a sign, no arrow" : "too small for an arrow");
@@ -1986,8 +2023,8 @@ static void whole_picture(wn_reader *r, const wn_image *im, wn_reading *best) {
         return;
     }
     r->next = 0;
-    if (best->status < WN_ODD_ICON) look(r, im, TRIES, best);
-    for (t = TRIES + 1; t < TRIES + 3 && best->status != WN_OK; t++) {
+    /* also after a line with a distance and no turn, the one with the arrival: the card itself may be white on white */
+    for (t = TRIES; t < TRIES + 3 && best->status != WN_OK; t++) {
         if (!strcmp(best->why, "two cards")) return;
         look(r, im, t, best);
     }
