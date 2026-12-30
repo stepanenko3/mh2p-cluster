@@ -64,6 +64,9 @@ int wn_read(wn_reader *r, const wn_image *im, wn_reading *out);
 wn_rect wn_round(const wn_image *im, const wn_rect *card);
 uint32_t wn_print(const wn_image *im, const wn_rect *round);
 
+/* Is there nothing at all at this place, no card, no writing, no map? Then the map's window is not in the picture. */
+int wn_blank(const wn_image *im, const wn_rect *at);
+
 /* The last picture's icon as rows of ' ' '.' '#', for the log (an icon the
  * reader does not know). Writes at most n bytes; no text or map is in it. */
 void wn_icon_text(const wn_image *im, const wn_reading *rd, char *buf, int n);

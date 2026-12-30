@@ -20,7 +20,7 @@ N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
 gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen lights "--signs --count 400" 717 & gen roads --roads 18 & gen bare --bare 19 & gen messages --messages 20 & gen half --half 21 & gen glass --glass 22 & gen glow --glow 23 & wait
-gen glow_poor "--glow --poor" 24 & gen glass_poor "--glass --poor" 25 & gen signs_poor "--signs --poor" 131 & gen light_poor "--light --poor" 226 & gen day --day 28 & wait
+gen glow_poor "--glow --poor" 24 & gen glass_poor "--glass --poor" 25 & gen signs_poor "--signs --poor" 131 & gen light_poor "--light --poor" 226 & gen day --day 28 & gen back --back 29 & wait
 rc=0
 for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
 # lanes in place of the arrow: some are drawn too faint to tell apart, those are left alone
@@ -33,6 +33,9 @@ for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$O
 "$PYTHON" test/score.py "$OUT/messages" "$OUT/read" --need=75 || rc=1
 # a small roundabout of which only the bright way through shows, among lines that only look like it
 "$PYTHON" test/score.py "$OUT/half" "$OUT/read" --need=90 || rc=1
+# the way back through a roundabout: begins on the ring, the head points down; with the dim rest of the ring not to be
+# seen it is the picture of a U-turn, which leads the same way
+"$PYTHON" test/score.py "$OUT/back" "$OUT/read" --need=65 --ring-unseen --plain-most=126 || rc=1
 # the phone's own cockpit cards, white on a white map as well; the ring of a roundabout is hardly drawn on some
 "$PYTHON" test/score.py "$OUT/glass" "$OUT/read" --need=90 --ring-unseen --plain-most=5 || rc=1
 # the same with the route shining through beside the arrow

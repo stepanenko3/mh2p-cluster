@@ -87,9 +87,12 @@ int main(int argc, char **argv) {
     wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
     wn_reading rd, last_rd;
     long long start, t, next_frame = 0, next_alive = 0, next_others = 0, free_since = -1, busy_at = 0, next_report, read_ms = 0, find_ms = 0, tries = 0, slowest = 0;
+#define IDLE_MS 10000           /* no turn on the display for so long: half as many looks, each a search of the whole picture */
     int failed = 0, opened = 0;         /* failed: in a row */
     long grey_ms = 0, grey_was = 0, grey, frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
     long long read0 = 0, find0 = 0, slowest0 = 0;
+    long blanks = 0;
+    long long last_ok = 0, blank_since = -1;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
     clock_t cpu0;
@@ -142,7 +145,7 @@ int main(int argc, char **argv) {
     cpu0 = clock();
 
     while (!g_stop && (!seconds || now_ms() - start < seconds * 1000LL)) {
-        int changed = 0;
+        int changed = 0, blank;
         alarm(20);
         t = now_ms();
         if (t >= next_alive) {
@@ -206,7 +209,16 @@ int main(int argc, char **argv) {
                 /* a tenth of one core at most (probe: a quarter), so 5 looks a second only where one takes 20 ms or less */
                 cost = cost < 0 ? (int)(b - t) : (cost * 7 + (int)(b - t) + 4) / 8;
                 pace = probe ? (cost * 4 > every ? cost * 4 : every) : cost * 10 > every ? every : cost * 10 < 200 ? (every < 200 ? every : 200) : cost * 10;
-                if (rd.status == WN_OK) oks++;
+                if (rd.status == WN_OK) { oks++; last_ok = t; }
+                if (t - last_ok >= IDLE_MS && pace < 2 * every) { pace = 2 * every; next_frame = t + pace; }
+                /* the map's window itself can be away for a moment, the card with it: that is no picture without a card */
+                blank = 0;
+                if (rd.status == WN_NO_CARD && filter.place.w) {
+                    wn_source_fill(source, filter.place.x, filter.place.y, filter.place.w, filter.place.h, 1);
+                    blank = wn_blank(&im, &filter.place);
+                }
+                if (blank && blank_since < 0) { blank_since = t; blanks++; }
+                else if (!blank && blank_since >= 0) { CHAT("nothing where the card was for %d ms (%ld times so far)", (int)(t - blank_since), blanks); blank_since = -1; }
                 if (rd.status != last_rd.status || rd.turn != last_rd.turn || rd.meters != last_rd.meters)
                     CHAT("read: %s%s%s, %s, card %d,%d %dx%d%s%s", wn_status_name(rd.status), rd.turn ? " " : "",
                         rd.turn ? wn_turn_name(rd.turn) : "", rd.text, rd.card.x, rd.card.y, rd.card.w, rd.card.h,
@@ -217,7 +229,8 @@ int main(int argc, char **argv) {
                     odd_logged++;
                     CHAT("icon not known:\n%s", art);
                 }
-                if (shots_dir && !show && wn_shots_due(&shots, &rd, t)) {
+                shots.lost = filter.now.active && rd.status != WN_OK && !blank;
+                if (shots_dir && !show && (!blank || shots.count < 20) && wn_shots_due(&shots, &rd, t)) {
                     wn_source_fill(source, 0, 0, im.w, im.h, 1);
                     wn_shots_look(&shots, &im, &rd, t, g_log);
                 }
@@ -227,10 +240,10 @@ int main(int argc, char **argv) {
                     wn_source_fill(source, round.x, round.y, round.w, round.h, 1);
                     rd.print = wn_print(&im, &round);
                 }
-                if (free_since >= 0 && wn_filter_push(&filter, &rd, t)) changed = 1;
+                if (free_since >= 0 && wn_filter_push(&filter, blank ? NULL : &rd, t)) changed = 1;
                 /* A turn seen for the first time, or its card gone: the look that confirms it comes sooner. But not so soon
                  * that it finds the same picture: one caught while the card changes, half old and half new, would confirm itself. */
-                if (filter.gone) next_frame = t + (pace < 200 ? pace / 2 : 100);
+                if (filter.gone || (blank && filter.now.active)) next_frame = t + (pace < 200 ? pace / 2 : 100);
                 else if (filter.cand.count) next_frame = t + (pace / 2 < 220 ? 220 : pace / 2);
                 /* after the first pictures: whatever happens in here, those are logged */
                 if (probe && frames >= 20 && !reported++) { alarm(20); wn_source_report(source, g_log); }

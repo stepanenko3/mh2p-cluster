@@ -119,6 +119,16 @@ static void phone_put(int fd, const char *b, int n) {
 }
 static int slurp(char *b, int n) { int fd = open(path, O_RDONLY), k = (int)read(fd, b, (size_t)n - 1); close(fd); if (k < 0) k = 0; b[k] = 0; return k; }
 
+static void blank_tests(void) {
+    static uint8_t px[200 * 100];
+    wn_image im = { px, 200, 100, 200 };
+    wn_rect at = { 20, 10, 150, 60 }, out = { 100, 10, 150, 60 }, none = { 0, 0, 0, 0 };
+    memset(px, 34, sizeof(px));
+    OK(wn_blank(&im, &at), "an even grey"); px[5 * 200 + 5] = 255; OK(wn_blank(&im, &at), "something elsewhere");
+    OK(!wn_blank(&im, &out) && !wn_blank(&im, &none), "not in the picture");
+    px[40 * 200 + 60] = 49; OK(!wn_blank(&im, &at), "a dark street");
+}
+
 static void state_tests(void) {
     wn_state s;
     wn_shown t = { 1, WN_RIGHT, 0, 300, 1001 };
@@ -272,6 +282,8 @@ static void shot_tests(void) {
     r.status = WN_OK; r.turn = WN_LEFT; wn_shots_look(&s, &im, &r, 9400, log); OK(s.count == 2, "a turn");
     r.meters = 90; wn_shots_look(&s, &im, &r, 13000, log); OK(s.count == 2, "only the distance");
     r.turn = WN_RIGHT; wn_shots_look(&s, &im, &r, 11000, log); OK(s.count == 2, "too soon");
+    { wn_shots z = s; z.lost = 1; z.count = 0; OK(wn_shots_due(&z, &r, 11000), "a turn just lost"); OK(!wn_shots_due(&z, &r, 9800), "not every look");
+      z.losses = WN_SHOTS_LOST; OK(!wn_shots_due(&z, &r, 11000), "enough of those"); }
     wn_shots_look(&s, &im, &r, 13400, log); OK(s.count == 3, "but not lost");
     wn_shots_look(&s, &im, &r, 33500, log); OK(s.count == 4, "now and then");
     wn_shots_open(&s, dir); OK(s.count == 4 && s.bytes > 0, "counted at the next start: %d", s.count);
@@ -329,7 +341,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     snprintf(path, sizeof(path), "%s/waze_nav_unit.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    filter_tests(); state_tests(); shot_tests(); health_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
+    filter_tests(); blank_tests(); state_tests(); shot_tests(); health_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
     unlink(path);
     printf("%d checks, %d failed\n", all, bad);
     return bad != 0;

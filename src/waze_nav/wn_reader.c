@@ -1238,6 +1238,51 @@ static int round_way(const wn_reader *r, int far, int stroke, spot s0, spot tip,
     return 1;
 }
 
+/* The way back through a roundabout: the bright way begins on the ring itself, goes round most of it and leaves it along its
+ * side straight down, the head lower than all else; the rest of the ring is dim. So the lowest end is the tip, and the way
+ * is followed from the other one. Returns the exit's direction, 0 when it is not that. */
+static int ring_back(wn_reader *r, int w, int fh, int H, const hole *o) {
+    int i, k, at, from = 0, far, area = 0, stroke, widest, wide_at = 0, x;
+    double mid, dx, dy, l;
+    spot tip, head, foot, line;
+    if (!r->inks) return 0;
+    walk(r, w, fh, r->ink[r->inks - 1]);
+    at = r->ink[r->inks - 1];
+    EACH_INK(r, k, i) if (r->dist[i] > r->dist[from] || r->dist[from] < 0) from = i;
+    if (from == at) return 0;
+    far = walk(r, w, fh, from);
+    EACH_INK(r, k, i) { if (r->dist[i] < 0) return 0; area++; }
+    if (far < 9) return 0;
+    stroke = 3 * area / far;
+    if (stroke < 3 || far < stroke * 3 * 8 || road_round(r, w, fh, o, stroke) < ROAD) return 0;
+    widest = widest_part(r, far, stroke, &wide_at);
+    if (widest < 2 * stroke * 145 / 100 || far - wide_at < stroke * 3 * 6 / 10) return 0;
+    tip = band(r, far - 4, far);
+    head = band(r, wide_at - 2, wide_at + 3);
+    foot = band(r, 0, stroke * 3 / 2);
+    line = band(r, wide_at - stroke * 6, wide_at - stroke * 3);
+    if (!line.n || fabs(heading(tip.x - head.x, tip.y - head.y)) < 165 || fabs(tip.x - line.x) > .5 * stroke) return 0;
+    mid = o->r + stroke * .5;                   /* the ring's own line lies there */
+    if (tip.y < o->y + mid + 1.5 * stroke || fabs(fabs(line.x - o->x) - mid) > .5 * stroke) return 0;
+    dx = foot.x - o->x; dy = foot.y - o->y; l = sqrt(dx * dx + dy * dy);
+    /* it begins in the ring's lower half, away from the exit */
+    if (fabs(l - mid) > .6 * stroke || dy < .2 * mid || dx * (line.x - o->x) > .1 * mid * mid) return 0;
+    /* and is on the ring for as long as it lies above the ring's middle */
+    EACH_INK(r, k, i) {
+        l = sqrt((r->px[i] - o->x) * (r->px[i] - o->x) + (r->py[i] - o->y) * (r->py[i] - o->y));
+        if (r->py[i] < o->y && (l < o->r - 1.5 || l > o->r + 1.5 * stroke + 1)) return 0;
+        if (r->py[i] > o->y + mid + stroke && fabs(r->px[i] - tip.x) > 2.6 * stroke) return 0;
+    }
+    /* all of the upper half: a street that bends back has no ring there */
+    for (k = -5; k <= 5; k++) {
+        x = (int)(o->x + mid * sin(k * PI / 12) + .5);
+        i = (int)(o->y - mid * cos(k * PI / 12) + .5);
+        if (x < 0 || i < 0 || x >= w || i >= fh || !r->im[i * w + x]) return 0;
+    }
+    if (2 * mid < .5 * H || 2 * mid > 2.2 * H) return 0;        /* about as high as the digits; a letter's bow or an app's sign is not */
+    return tip.x < o->x ? -180 : 180;
+}
+
 /* The turn from r->im (the bright shape) and r->low (with the dim roads). */
 static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int H, wn_reading *out) {
     int h = bottom - top + 1;           /* the bright shape's height; fh is the frame's */
@@ -1246,6 +1291,8 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     double ang, off, out_by;
     hole o = holes(r, w, fh, H);
     int ring = o.round || o.count;      /* then it is no U-turn, whatever its arrow looks like */
+
+    if (o.round && (a = ring_back(r, w, fh, H, &o)) != 0) { out->turn = WN_ROUNDABOUT; out->angle = a; return WN_OK; }
 
     /* the way in: the lowest end; its width a little above it is the line's */
     for (y = bottom; y >= bottom - h / 10 && y >= 0; y--)
@@ -2212,6 +2259,17 @@ int wn_read(wn_reader *r, const wn_image *im, wn_reading *out) {
     if (best.status != WN_OK) { best.turn = WN_NONE; best.angle = 0; }
     *out = best;
     return best.status == WN_OK;
+}
+
+int wn_blank(const wn_image *im, const wn_rect *at) {
+    int x, y, lo = 255, hi = 0;
+    if (at->w < 32 || at->h < 32 || at->x < 0 || at->y < 0 || at->x + at->w > im->w || at->y + at->h > im->h) return 0;
+    for (y = at->y; y < at->y + at->h; y++) {
+        const uint8_t *p = im->px + (size_t)y * im->stride;
+        for (x = at->x; x < at->x + at->w; x++) { if (p[x] < lo) lo = p[x]; if (p[x] > hi) hi = p[x]; }
+        if (hi - lo > 8) return 0;
+    }
+    return 1;
 }
 
 wn_rect wn_round(const wn_image *im, const wn_rect *c) {

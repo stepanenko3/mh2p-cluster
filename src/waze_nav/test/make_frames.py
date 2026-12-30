@@ -55,6 +55,10 @@ def turn_shape(name, angle=0):
         elif name == "step": mid = [(0, .72), (.24, .72), (.24, .36), (0, .36)]
         else: mid = [(0, .8), (.42, .56), (0, .32)]                     # corner
         return [(m * x, y) for x, y in [(0, 1)] + mid + end], []
+    if name in ("back", "back left"):   # the way back through a roundabout: the bright way begins on the ring, the rest of it is dim
+        k, c, r = (1 if name == "back" else -1), (.08, .34), .27
+        way, rest = arc(c[0], c[1], r, 140, -90, 40) + [(c[0] - r, .76)], arc(c[0], c[1], r, 140, 270, 20)
+        return [(k * x, y) for x, y in way], [[(k * x, y) for x, y in rest]]
     if name == "roundabout":
         c, r = (0, .42), .26
         # right-hand traffic: in at the bottom (180), counter-clockwise to the exit
@@ -581,6 +585,7 @@ def main():
     p.add_argument("--bare", action="store_true", help="cards without a whole outline: cut off, a wide message, grey on grey")
     p.add_argument("--glass", action="store_true", help="the phone's cockpit cards: a little of the map shines through, the arrival's line below")
     p.add_argument("--half", action="store_true", help="a small roundabout without its dim half, and lines that look like it")
+    p.add_argument("--back", action="store_true", help="the way back through a roundabout, on every kind of card")
     p.add_argument("--glow", action="store_true", help="the same by day, the route shining through beside the arrow")
     p.add_argument("--day", action="store_true", help="the same, the route right under the number of a roundabout's exit, and the flag as drawn by day")
     p.add_argument("--messages", action="store_true", help="messages on glass over another app")
@@ -612,6 +617,12 @@ def main():
             im = glass(rnd, a.font, name, angle, num, unit, a.glow, a.day)
             if a.day and i % 4 == 3: im = im.point(lambda v: v * .5)        # a white card dimmed to a middle grey
             truth.append("%s|%d|%d|%s %s|%s" % ({"flag": "arrive", "number": "exit_number", "half right": "roundabout"}.get(name, name), angle, m, num, unit, name))
+        elif a.back:
+            name = ("back", "back", "back left")[i % 3]
+            num, unit, m = distance(rnd)
+            if i % 4 < 2: im = glass(rnd, a.font, name, 0, num, unit, i % 4 == 1, False)
+            else: im = card(draw_map(rnd, rnd.random() < .5), rnd, a.font, i % 4 == 3, name, 0, num, unit, scale=rnd.uniform(.7, 1.2), tall=rnd.random() < .5)
+            truth.append("roundabout|%d|%d|%s %s|%s" % (-180 if name == "back" else 180, m, num, unit, ("glass", "glow", "dark", "light")[i % 4]))
         elif a.half:
             name = HALF[i % len(HALF)]
             num, unit, m = distance(rnd)

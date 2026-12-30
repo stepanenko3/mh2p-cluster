@@ -4,7 +4,7 @@ Waze gives the car no turns over CarPlay, only its map. This program reads the t
 (arrow and distance) and hands it to the same place the iPhone's own route guidance goes, so Audi's box and the head-up
 display show it. `waze_turns` in `settings.txt`, off by default. Audi MH2p only.
 
-**State: tested on a computer only. It has not run in a car yet.**
+**State: it has read the cockpit in one car (Q8, P2873) without showing anything. It has not shown a turn in a car yet.**
 
 ```
 display 2 (cockpit picture) -> card -> arrow + distance -> filter -> /tmp/cluster_cp.state -> JAR -> box, head-up display
@@ -70,7 +70,7 @@ and hands the state file to the JAR's own parser, so the score is of what the bo
 cc -std=gnu99 -O2 test/sim/pack.c wn_shot.c wn_reader.c -o pack -lm
 cc -std=gnu99 -O2 -DWN_SIM main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c test/sim/sim.c test/sim/play.c -o sim -lm
 python3 test/sim/make_drive.py DRIVES Inter.ttf pack       # draws the drives
-python3 test/sim/run.py DRIVES OUT sim                     # every drive with 17 faults, clock as fast as it goes
+python3 test/sim/run.py DRIVES OUT sim                     # every drive with 19 faults, clock as fast as it goes
 python3 test/sim/run.py DRIVES OUT2 sim --real --same=OUT  # the same on the real clock
 sh test/sim/qnx.sh OUT SERIAL PARTS twins.clean            # the car's own binary in QNX 6.5 under QEMU
 ```

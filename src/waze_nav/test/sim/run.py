@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug", "flap", "noname", "blink", "stuck"]
+          "restart", "replug", "flap", "noname", "blink", "stuck", "window"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -75,12 +75,14 @@ def build(src, name, fault, dst):
         every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
         t = rnd.randint(5000, 12000)
         while t < end - 6000:
-            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck")]), t)); t += rnd.randint(14000, 22000)
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window")]), t)); t += rnd.randint(14000, 22000)
     for fault, mid in plan:
         if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
         if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
         if fault == "blink":                    # the card away for less than half a second, again and again
             for a in range(6000, end - 2000, 3000): rows = cover(rows, "empty", a, a + 400)
+        if fault == "window":                   # the map's window itself away, as seen in a car: black, the card with it
+            for a in range(6000, end - 2000, 4000): rows = cover(rows, "black", a, a + 900)
         if fault == "noname": app[0] = ""       # the phone does not say which app it is
         if fault == "flap":                     # another app guides for a moment, three times
             guides += [(mid + 2500 * i, mid + 2500 * i + 1000) for i in range(3)]
@@ -199,6 +201,18 @@ def score(rows, guides, off, end, shown, slow=400):
     return r, marks
 
 
+def blinks(rows, shown):
+    """How often did a turn go away from the head-up display while the map's window was away for a moment and the same turn
+    was on the card before and after? Empty for a single look of the JAR is something else: the phone's own record, read
+    before ours was back."""
+    st, n = [t for t, _ in shown], 0
+    for i in range(1, len(rows) - 1):
+        if "/black." not in rows[i][1] or rows[i - 1][2] == "none" or rows[i - 1][5] != rows[i + 1][5] or rows[i + 1][0] - rows[i][0] > 1200: continue
+        a = bisect.bisect_right(st, rows[i][0]) - 1; b = bisect.bisect_right(st, rows[i + 1][0]) - 1
+        n += a >= 0 and shown[a][1] is not None and any(v is None and u[0] - t > LOOK for (t, v), u in zip(shown[a:b + 1], shown[a + 1:b + 2]))
+    return n
+
+
 def turns(h, least=1000, gap=2500):
     """The turns shown, one after another; a gap below that is the phone's record in between, or a display
     that could not be read. One shown for less than a second is left out: it may be in one run only."""
@@ -273,8 +287,9 @@ def main():
     for j, g, ls in zip(jobs, got, parsed):
         sh = hud(g[0], ls)
         r, marks = score(j[4], j[5], j[6], j[7], sh, int(o.get("slow", 400)))
+        r["blinks"] = blinks(j[4], sh)
         res.append(dict(drive=j[0], fault=j[1], end=j[7], rows=j[4], reads=g[1], hud=sh, states=g[0], marks=marks, score=r))
-    tot = dict((k, sum(x["score"][k] for x in res)) for k in ("man", "looks", "right", "held", "wrong", "silent", "slant", "dist", "dist_right", "no_dist", "guide", "guide_bad"))
+    tot = dict((k, sum(x["score"][k] for x in res)) for k in ("man", "looks", "right", "held", "wrong", "silent", "slant", "dist", "dist_right", "no_dist", "guide", "guide_bad", "blinks"))
     tot["missed"] = sum(len(x["score"]["missed"]) for x in res)
     late = sorted(l for x in res for l in x["score"]["late"]); err = [e for x in res for e in x["score"]["dist_err"]]
     tot["late_mid"], tot["late_max"] = (late[len(late) // 2], late[-1]) if late else (0, 0)
@@ -282,12 +297,13 @@ def main():
     shown = tot["right"] + tot["held"] + tot["wrong"]
     tot["man_pct"] = 100 * (shown - tot["wrong"]) / shown if shown else 100
     tot["dist_pct"] = 100 * tot["dist_right"] / tot["dist"] if tot["dist"] else 100
-    tot["pass"] = not tot["wrong"] and not tot["guide_bad"] and tot["man_pct"] >= 98 and tot["dist_pct"] >= 98 and bool(tot["dist"])
+    tot["pass"] = not tot["wrong"] and not tot["guide_bad"] and tot["man_pct"] >= 98 and tot["dist_pct"] >= 98 and bool(tot["dist"]) and not tot["blinks"]
     for x in res:
         s = x["score"]
         if s["wrong"] or s["missed"] or s["guide_bad"] or s["dist_right"] < .98 * s["dist"] or len(res) < 20:
             print("%-28s manoeuvres %d, missed %s; looks: right %d, held %d, wrong %d, silent %d; distance %d/%d, none %d; phone's own %d, disturbed %d" % (
                 x["drive"] + "." + x["fault"], s["man"], s["missed"] or 0, s["right"], s["held"], s["wrong"], s["silent"], s["dist_right"], s["dist"], s["no_dist"], s["guide"], s["guide_bad"]))
+    if tot["blinks"]: print("BLINKS: a turn went away with the map's window %d times" % tot["blinks"])
     if tot["slant"]: print("roundabouts with the exit 12 to 25 degrees aside: %d of %d looks" % (tot["slant"], tot["looks"]))
     print("%d runs, %d manoeuvres: %d missed; shown turns right %.2f %% (%d wrong), distances right %.2f %% (mean difference to the display %.0f m), first shown after %.1f s (at most %.1f s); phone's own guidance disturbed %d of %d: %s" % (
         len(res), tot["man"], tot["missed"], tot["man_pct"], tot["wrong"], tot["dist_pct"], tot["err_mean"], tot["late_mid"] / 1000, tot["late_max"] / 1000,

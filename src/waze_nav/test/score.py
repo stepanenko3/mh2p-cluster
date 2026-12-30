@@ -5,7 +5,7 @@ d, tool = sys.argv[1:3]
 truth = [l.rstrip("\n").split("|") for l in open(os.path.join(d, "truth.txt"))]
 out = subprocess.run([tool] + [os.path.join(d, t[0]) for t in truth], capture_output=True, text=True, check=True).stdout
 right = wrong = silent = plain = 0
-PLAIN = {-90: "left", -45: "slight_left", 45: "slight_right", 90: "right"}
+PLAIN = {-90: "left", -45: "slight_left", 45: "slight_right", 90: "right", -180: "uturn_left", 180: "uturn_right"}
 bad = collections.Counter()
 for t, l in zip(truth, out.splitlines()):
     name, status, turn, angle, m, text, why = l.split("|")
