@@ -497,6 +497,8 @@ printf 'carplay_map=1\nturn_box=1\nwaze_turns=1\n' > "$SF"; out=$(run)
 [[ "$(cat $WT 2>/dev/null)" == show && -x $AC/waze_nav && -x $AC/waze_nav.sh ]] && cmp -s $AC/waze_nav "$MOD_PATH/waze_nav/waze_nav" && echo "$out" | grep -q 'waze turns:        ON (trial' && ! echo "$out" | grep -q 'waze turns:        WARN' && res "S waze_turns=1: reader, watcher and marker installed" PASS || { res "S waze_turns=1" FAIL; ls $AC; echo "$out" | grep 'waze'; }
 printf 'carplay_map=1\nturn_box=1\nwaze_turns=log\n' > "$SF"; out=$(run)
 [[ "$(cat $WT 2>/dev/null)" == log ]] && echo "$out" | grep -q "skip identical:    $AC/waze_nav" && echo "$out" | grep -q 'waze turns:        log only (shows nothing' && res "S waze_turns=log: only the marker changes" PASS || { res "S waze_turns=log" FAIL; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=trial\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == trial && -x $AC/waze_nav ]] && echo "$out" | grep -q 'waze turns:        ON (trial' && echo "$out" | grep -q 'waze turns:        with pictures of the cockpit' && res "S waze_turns=trial: shows and records" PASS || { res "S waze_turns=trial" FAIL; echo "$out" | grep 'waze'; }
 printf 'carplay_map=1\nturn_box=1\nwaze_turns=2\n' > "$SF"; out=$(run)
 [[ ! -e $WT && ! -e $AC/waze_nav ]] && echo "$out" | grep -q 'settings:          WARN line ignored (no known key=value): waze_turns=2' && res "S waze_turns=2: refused, off" PASS || { res "S waze_turns=2" FAIL; echo "$out" | grep 'waze'; }
 printf 'carplay_map=0\nturn_box=1\nwaze_turns=1\n' > "$SF"; out=$(run)

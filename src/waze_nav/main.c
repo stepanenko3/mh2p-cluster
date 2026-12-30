@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
     const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *dir = NULL, *from = "/tmp", *mark = NULL, *v;
     wn_rect area = { 0, 0, 0, 0 };
-    int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, i, show, probe;
+    int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, i, show, trial, probe;
     wn_source *source = NULL;
     wn_reader *reader = NULL;
     wn_filter filter;
@@ -125,9 +125,10 @@ int main(int argc, char **argv) {
         signal(SIGALRM, on_alarm);
         return wn_health_run(dir, from, mark, session, video, every >= 1000 ? every / 1000 : 10, seconds, &g_stop);
     }
-    show = !strcmp(mode, "show");
+    trial = !strcmp(mode, "trial");             /* shows like show, keeps pictures like log */
+    show = trial || !strcmp(mode, "show");
     probe = !strcmp(mode, "probe");
-    if ((!show && !probe && strcmp(mode, "log")) || every < 100) { fprintf(stderr, "waze_nav " WN_VERSION ": --mode=probe|log|show\n"); return 2; }
+    if ((!show && !probe && strcmp(mode, "log")) || every < 100) { fprintf(stderr, "waze_nav " WN_VERSION ": --mode=probe|log|trial|show\n"); return 2; }
     g_log = log_path ? fopen(log_path, "a") : stderr;
     if (!g_log) g_log = stderr;
     else if (log_path && fseek(g_log, 0, SEEK_END) == 0 && ftell(g_log) > 0) g_left -= ftell(g_log);
@@ -138,7 +139,7 @@ int main(int argc, char **argv) {
     wn_filter_init(&filter, 1000 + (int)(time(NULL) % 20000));
     memset(&last_rd, 0, sizeof(last_rd));
     memset(&put, 0, sizeof(put));
-    if (shots_dir && !show) wn_shots_open(&shots, shots_dir);
+    if (shots_dir && (trial || !show)) wn_shots_open(&shots, shots_dir);
     pace = every;
     start = now_ms();
     next_report = start + 60000;
@@ -230,7 +231,7 @@ int main(int argc, char **argv) {
                     CHAT("icon not known:\n%s", art);
                 }
                 shots.lost = filter.now.active && rd.status != WN_OK && !blank;
-                if (shots_dir && !show && (!blank || shots.count < 20) && wn_shots_due(&shots, &rd, t)) {
+                if (shots_dir && (trial || !show) && (!blank || shots.count < 20) && wn_shots_due(&shots, &rd, t)) {
                     wn_source_fill(source, 0, 0, im.w, im.h, 1);
                     wn_shots_look(&shots, &im, &rd, t, g_log);
                 }

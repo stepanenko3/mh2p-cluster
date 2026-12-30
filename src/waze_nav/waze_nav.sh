@@ -3,7 +3,7 @@
 # waze_nav.sh - keeps waze_nav running (waze_turns in settings.txt), which
 # reads the turn off Waze's card on the cockpit map. Persist/install.sh starts
 # it in the background at every boot. The marker cluster/waze_turns holds the
-# mode: probe, log or show. When waze_nav ends it is started again after 5 s,
+# mode: probe, log, trial or show. When waze_nav ends it is started again after 5 s,
 # doubling up to 5 min, at most 10 times per start of the MMI. Before every
 # start and after every end a turn left in the state file is taken back.
 #
@@ -13,7 +13,7 @@
 # start in which no CarPlay map ran only writes the short waze_nav-idle.log,
 # so it does not push out the log of a drive.
 #
-# probe and log keep pictures of the cockpit in the folder waze_shots there (at
+# probe, log and trial keep pictures of the cockpit in the folder waze_shots there (at
 # most 192, 50 MB); the installer moves them to the card.
 #
 # Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -62,12 +62,12 @@ if [[ -d "$KEEP" ]]; then
         ) >/dev/null 2>&1 &
 fi
 
-# probe and log also keep a record of the unit: load, memory, programs that come
+# probe, log and trial also keep a record of the unit: load, memory, programs that come
 # and go, and the ends of the mod's own logs (wn_health.c). It ends with the marker.
 mode=""
 read mode < "$MARK"
 case "$mode" in
-        probe|log) [[ -d "$KEEP" ]] && "$DIR/waze_nav" --mode=health --dir="$KEEP" --from="$TMPD" --while="$MARK" >/dev/null 2>&1 & ;;
+        probe|log|trial) [[ -d "$KEEP" ]] && "$DIR/waze_nav" --mode=health --dir="$KEEP" --from="$TMPD" --while="$MARK" >/dev/null 2>&1 & ;;
 esac
 
 n=0
@@ -75,7 +75,7 @@ pause=$STEP
 while [[ -f "$MARK" ]]; do
         mode=""
         read mode < "$MARK"
-        case "$mode" in probe|log|show) ;; *) print "waze_nav.sh: unknown mode '$mode'" >> "$LOG"; break ;; esac
+        case "$mode" in probe|log|trial|show) ;; *) print "waze_nav.sh: unknown mode '$mode'" >> "$LOG"; break ;; esac
         n=$((n + 1))
         "$DIR/waze_nav" --cleanup --state="$STATE" 2>/dev/null
         print "waze_nav.sh: start $n, mode $mode" >> "$LOG"

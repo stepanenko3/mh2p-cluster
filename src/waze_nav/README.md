@@ -34,7 +34,7 @@ Waze can change its card at any time; then nothing is shown until the reader kno
 
 ## Modes
 
-`waze_turns=probe` and `log` show nothing. Both write `waze_nav.log` and keep pictures of the cockpit's display, as the
+`waze_turns=probe` and `log` show nothing, `trial` shows the turn. All three write `waze_nav.log` and keep pictures of the cockpit's display, as the
 reader saw them: with every new turn or card, and now and then. At most 160 of them and 50 MB, and never when the volume
 gets full (`wn_shot.h`). `probe` adds the displays and windows of the unit, the time a read takes and a picture of each
 other display every two minutes. The pictures show where the car is.

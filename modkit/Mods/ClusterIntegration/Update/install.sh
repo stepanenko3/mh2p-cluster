@@ -282,10 +282,11 @@ esac
 #                           M = from M metres (20 to 5000), 0 = off. On by
 #                           default where turn_box or hud_navigation is on by
 #                           default (Audi P2711 and P2873 with Audi's navigation)
-#   waze_turns=0|1|log|probe  off by default (needs carplay_map): Waze's turn,
+#   waze_turns=0|1|log|trial|probe  off by default (needs carplay_map): Waze's turn,
 #                           read off its card on the cockpit map, for the box
 #                           and the head-up display; log and probe show
-#                           nothing and only write waze_nav.log
+#                           nothing and only write waze_nav.log; trial shows
+#                           the turn and keeps logs and pictures as log does
 #   turn_animation_rename=0|1  with the turn animation: Audi's box and head-up
 #                           display windows get names the display manager
 #                           does not take (1, the default); 0 leaves them
@@ -337,7 +338,7 @@ if [[ -f "$SETTINGS_SRC" ]]; then
          /^(carplay_map|turn_box|turn_box_on_map|destination_flag|carplay_turns|carplay_phone|carplay_phone_log|daemon_log|carplay_park_sensors|turn_animation_rename|park_auto_camera|park_reverse_view|cockpit_menu|aa_view_insets|aa_arrival|aa_arrival_line)=[01]$/ { print; next }
          /^hud_navigation=[012]$/ { print; next }
          /^turn_animation=[0-9]+$/ { print; next }
-         /^waze_turns=(0|1|log|probe)$/ { print; next }
+         /^waze_turns=(0|1|log|trial|probe)$/ { print; next }
          /^cockpit_size=([0-9]+[xX][0-9]+|auto)$/ { print tolower($0); next }
          /^(map_area_large|map_area_small|map_area_sport_large|map_area_sport_small|map_area_sport_wide|map_size_mm|map_turn_card|map_arrival_line|map_speed_limit|map_ports|map_keyframe_ms|zoom_invert|zoom_restore|zoom_per_view|zoom_max|zoom_step_ms)=[0-9]+(,[0-9]+)*$/ { print; next }
          { print "BAD=" $0 }' "$SETTINGS_SRC" > "$SETTINGS_STAGE" 2>/dev/null
@@ -1817,7 +1818,7 @@ WAZE_MODE=""
 rm -f "$WAZE_STAGE"
 case "${SET_waze_turns:-0}" in
     1) WAZE_MODE=show ;;
-    log|probe) WAZE_MODE=$SET_waze_turns ;;
+    log|trial|probe) WAZE_MODE=$SET_waze_turns ;;
 esac
 [[ -f "$WAZE_SRC/collect.sh" ]] && . "$WAZE_SRC/collect.sh"
 # The probe runs once: when it has been on the unit and saw a CarPlay map, this
@@ -1856,8 +1857,9 @@ if [[ -n "$WAZE_MODE" ]]; then
         install_file "$WAZE_STAGE" "$WAZE_DST" && chmod 644 "$WAZE_DST" 2>/dev/null
     fi
     [[ $WANT_TURNS -eq 1 ]] || print "waze turns:        WARN the CarPlay turn data is off (carplay_turns=0, or neither turn_box nor hud_navigation is on), so nothing would show the turn"
-    if [[ "$WAZE_MODE" == show ]]; then
+    if [[ "$WAZE_MODE" == show || "$WAZE_MODE" == trial ]]; then
         print "waze turns:        ON (trial; Waze's turn in the box and on the head-up display, active after the next restart; waze_nav.log in the ModKit log folder)"
+        [[ "$WAZE_MODE" == trial ]] && print "waze turns:        with pictures of the cockpit and a record of the load, for the next run with the card"
     else
         print "waze turns:        $WAZE_MODE only (shows nothing, active after the next restart; waze_nav.log in the ModKit log folder)"
     fi
