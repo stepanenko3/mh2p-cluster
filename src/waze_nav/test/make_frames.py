@@ -28,6 +28,8 @@ def turn_shape(name, angle=0):
         return [(0, 1), (0, .28)], []
     if name.startswith("slight"):
         return f([(-.2, 1), (-.2, .62)] + [(-.17, .54), (.12, .25)]), []
+    if name.startswith("bend"):         # a slight turn as the lanes show it: a bow, its head 60 degrees aside
+        return f([(-.2, 1)] + arc(.22, .5, .42, -90, -30)), []
     if name.startswith("keep"):
         # a fork; its way out points about 50 degrees aside (as waze-hud's author read it off a car)
         return f([(-.2, 1), (-.2, .62), (-.16, .52), (.12, .3)]), [f([(-.2, .62), (-.2, .1)])]
@@ -254,7 +256,7 @@ def screen_card(im, rnd, font, kind, name, angle, num, unit):
 def lanes_card(im, rnd, font, num, unit):
     """The lanes in place of the arrow: a row of them at the card's foot, those to take bright. Returns what it says; a row
     that says nothing sure (all dim or all bright, straight on, two different ways) is none."""
-    s = rnd.uniform(.8, 1.2)
+    s = rnd.uniform(.6, 1.2)            # the arrows are 26 to 60 pixels high
     day, k = rnd.random() < .3, s * SS
     cw, ch, st = int(420 * s), int(170 * s), int(78 * s)
     bg, ink = (rnd.randint(185, 255), 10) if day else (0, 255)
@@ -285,6 +287,7 @@ def lanes_card(im, rnd, font, num, unit):
             row[0], row[1], lit[0], lit[1] = "left", "straight", True, True
         for i, (w, on) in enumerate(zip(row, lit)):
             x = (cw * (i + .5) / n) * SS
+            if w.startswith("slight") and rnd.random() < .6: w = w.replace("slight", "bend")
             draw_turn(big, w, 0, x, (ch + st * .5) * SS, 48 * k, ink if on else dim, dim, rnd)
             if i: d.rectangle((cw * i / n * SS - k, (ch + st * .62) * SS, cw * i / n * SS + k, (ch + st * .78) * SS), fill=(strip + ink) // 2)
     mask = Image.new("L", big.size, 0)
@@ -390,6 +393,12 @@ def bare(rnd, font, kind, name, angle, num, unit):
     if kind == "message":
         x, y, w, h, bg, ink, dim, at = 10, rnd.randint(8, 40), W - 20, size(128), rnd.randint(222, 236), 8, 150, 180
         d.rounded_rectangle((x, y, x + w, y + h), size(24), fill=bg)
+        if rnd.random() < .6:           # the map shines through: the ground gets lighter or darker on the way, without an edge
+            by, start, full = rnd.choice((-1, 1)) * rnd.randint(18, 34), rnd.randint(180, 420), rnd.randint(150, 400)
+            if by > 0: bg -= by
+            shade = Image.new("L", im.size); shade.putdata([min(255, max(0, bg + by * min(1, max(0, (i - start) / full)))) for i in range(im.width)] * im.height)
+            shape = Image.new("L", im.size, 0); ImageDraw.Draw(shape).rounded_rectangle((x, y, x + w, y + h), size(24), fill=255)
+            im.paste(shade, (0, 0), shape)
         a, b = x + size(28), y + size(30)
         d.rounded_rectangle((a, b, a + size(68), b + size(68)), size(16), fill=165)
         d.ellipse((a + size(14), b + size(16), a + size(54), b + size(50)), fill=255, outline=20, width=2)
@@ -403,8 +412,8 @@ def bare(rnd, font, kind, name, angle, num, unit):
         d.rectangle((x + w // 2, y + h - size(30), W, H), fill=bg + rnd.randint(-4, 4))
         d.text((x + size(30), y + size(158)), "Main Street", font=fonts(font, 600, size(34)), fill=170, anchor="ls")
         base = y + size(96)
-    draw = lambda big: draw_turn(big, name, angle, x + size(at), base - size(16), size(66), ink, dim, rnd)
-    draw(im)
+    # a message's arrow stands beside both its lines, a card's beside the distance
+    draw_turn(im, name, angle, x + size(at), base + (size(rnd.randint(-16, 8)) if kind == "message" else -size(16)), size(66), ink, dim, rnd)
     d.text((x + size(at + 70), base), num + " " + unit, font=fonts(font, 600, size(46)), fill=ink, anchor="ls")
     return im
 

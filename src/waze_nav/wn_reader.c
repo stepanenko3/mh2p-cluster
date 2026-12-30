@@ -45,6 +45,7 @@ struct wn_reader {
     wn_fill fill; void *who;    /* see wn_reader_fill() */
     int ox, oy, half;           /* where the part looked at lies in the picture; half: every second pixel of it is there */
     int ways, next;             /* of the ways to find a card: how many per picture, the next one's turn */
+    int lane;                   /* the arrow being read is one of the lanes */
     /* icon work space */
     uint8_t im[ICON_MAX * ICON_MAX], low[ICON_MAX * ICON_MAX];
     int32_t dist[ICON_MAX * ICON_MAX];
@@ -1187,7 +1188,8 @@ static wn_status read_turn(wn_reader *r, int w, int fh, int top, int bottom, int
     if (fabs(off) > .9) return odd(out, "wider than an arrow");                       /* .82 and less */
     if (a < 45 && fabs(off) < .3) return odd(out, "a head above its foot");       /* .43 and more; a flag on a pole .05 */
     if (a >= 45 && a < 72 && fabs(off) >= .6) return odd(out, "between slight and square");
-    if (a >= 62 && a < 78 && fabs(off) < .55) return odd(out, "between square and slight");
+    /* the lanes' own arrows: a slight one's head measures 44..64 degrees, a square one's 76 and more */
+    if (a >= (r->lane ? 68 : 62) && a < 78 && fabs(off) < .55) return odd(out, "between square and slight");
     /* the tip is the outermost point (.05 of the height in all pictures); beyond a barb taken for it there is the real one */
     /* a barb for the tip is no head's axis; a wide head of a sharp turn reaches a little farther */
     out_by = (a > 113 && lopsided(r, tip, head) < .15 * stroke ? .1 : .07) * h + (a > 113 ? .5 : 0);      /* half a pixel: a small icon is 45 high */
@@ -1273,17 +1275,28 @@ static int read_lanes(wn_reader *r, const wn_image *im, const wn_rect *c, int H,
     }
     if (!lit || lit == arrows) return 0;
     for (i = 0; i < arrows; i++) {
-        int fw = a[i].x1 - a[i].x0 + 3, fh = a[i].y1 - a[i].y0 + 3, first = fh, last = 0;
+        /* a lane's arrow is some 30 pixels high: black and white only, its angle would be off by 20 degrees. The greys of
+         * its edge know better, so it is drawn larger with them */
+        int sw = a[i].x1 - a[i].x0 + 3, sh = a[i].y1 - a[i].y0 + 3, by = sh > sw ? sh : sw, fw, fh, first, last = 0;
+        by = by * 2 <= ICON_MAX ? 2 : 1;
+        fw = sw * by; fh = first = sh * by;
         if (fw > ICON_MAX || fh > ICON_MAX) return 0;
+#define SEEN(X, Y) ((X) < 0 || (Y) < 0 || (X) >= sw || (Y) >= sh || r->label[(size_t)(a[i].y0 - 1 + (Y)) * w + a[i].x0 - 1 + (X)] != id[i] ? 0 \
+                    : GREY(a[i].x0 - 1 + (X), a[i].y0 - 1 + (Y)))
         r->inks = 0;
         for (y = 0; y < fh; y++) for (x = 0; x < fw; x++) {
-            int X = a[i].x0 - 1 + x, Y = a[i].y0 - 1 + y, at = y * fw + x;
+            int u = 2 * x + 1 + by, v = 2 * y + 1 + by, full = 2 * by, at = y * fw + x;      /* one pixel on, so never below 0 */
+            int X = u / full - 1, Y = v / full - 1, p = u % full, q = v % full;
             r->px[at] = (short)x; r->py[at] = (short)y;
-            r->im[at] = r->low[at] = r->label[(size_t)Y * w + X] == id[i] && GREY(X, Y) * 2 > seen[i];
+            r->im[at] = r->low[at] = ((SEEN(X, Y) * (full - p) + SEEN(X + 1, Y) * p) * (full - q)
+                                    + (SEEN(X, Y + 1) * (full - p) + SEEN(X + 1, Y + 1) * p) * q) * 2 > seen[i] * full * full;
             if (r->im[at]) { r->ink[r->inks++] = at; if (y < first) first = y; if (y > last) last = y; }
         }
+#undef SEEN
         memset(&rd, 0, sizeof(rd));
+        r->lane = 1;
         k = read_turn(r, fw, fh, first, last, (last - first + 1) / 2, &rd) == WN_OK;
+        r->lane = 0;
         if (!light[i]) { dim += k; continue; }
         if (!k || rd.turn == WN_STRAIGHT || rd.turn == WN_ROUNDABOUT || (one.turn && rd.turn != one.turn)) return 0;
         one.turn = rd.turn; one.angle = rd.angle;
@@ -1564,7 +1577,8 @@ static int ground(const wn_image *im, const blob *b, int g, int tol, int ink, bl
     from = b->x0 - 4 * H < end[0] ? end[0] : b->x0 - 4 * H; to = b->x0 + 4 * H > end[1] ? end[1] : b->x0 + 4 * H;
     for (d = 0; d < 2; d++) {                   /* up, down */
         int y = d ? b->y1 : b->y0, step = d ? 1 : -1, last = y, n;
-        for (i = 0; i < H * 7 / 4 && y >= 0 && y < h && abs(y - last) <= 1; i++, y += step) {
+        /* farther down than up: a message's arrow stands beside both its lines, the distance is in the upper one */
+        for (i = 0; i < H * (d ? 10 : 7) / 4 && y >= 0 && y < h && abs(y - last) <= 1; i++, y += step) {
             int x;
             for (x = from, n = 0; x <= to; x++) n += ON(x, y);
             if (n * 2 >= to - from + 1) last = y;
@@ -1582,6 +1596,8 @@ static int ground(const wn_image *im, const blob *b, int g, int tol, int ink, bl
  * 2 somebody else's. */
 static int foreign(const wn_image *im, const blob *b, int g, int tol, const blob *box) {
     int w = im->w / 2, h = im->h / 2, H = b->y1 - b->y0 + 1, x[2], y[2], d, k, i, sides, sharp = 0, round = 0, side[4];
+    /* an edge is a step; a message's ground that slowly gets lighter leaves the tolerance somewhere as well */
+#define STEP(X, Y) (!ON(X, Y) && abs(im->px[(size_t)((Y) * 2) * im->stride + (X) * 2] - at) * 2 > tol)
     int from = b->x0 - 3 * H < box->x0 ? box->x0 : b->x0 - 3 * H, to = b->x0 + 3 * H > box->x1 ? box->x1 : b->x0 + 3 * H;
 #define ON(X, Y) (abs(im->px[(size_t)((Y) * 2) * im->stride + (X) * 2] - g) <= tol)
     x[0] = box->x0; x[1] = box->x1;
@@ -1598,14 +1614,16 @@ static int foreign(const wn_image *im, const blob *b, int g, int tol, const blob
     }
     sides = side[0] + side[1] + side[2] + side[3];
     for (k = 0; k < 4; k++) {           /* a sharp corner: the ground fills it */
-        int dx = k & 1 ? -1 : 1, dy = k & 2 ? -1 : 1, X = x[k & 1], Y = y[k >> 1], in, out = 0;
+        int dx = k & 1 ? -1 : 1, dy = k & 2 ? -1 : 1, X = x[k & 1], Y = y[k >> 1], in, out = 0, at;
         if (!side[k & 1] || !side[2 + (k >> 1)] || X < 2 || X > w - 3 || Y < 2 || Y > h - 3) continue;
         in = ON(X, Y) + ON(X + dx, Y) + ON(X, Y + dy);
-        for (i = 0; i < 4; i++) out += !ON(X - 2 * dx, Y + i * dy) + !ON(X + i * dx, Y - 2 * dy);
+        at = im->px[(size_t)((Y + 2 * dy) * 2) * im->stride + (X + 2 * dx) * 2];       /* the edge itself may be blurred */
+        for (i = 0; i < 4; i++) out += STEP(X - 2 * dx, Y + i * dy) + STEP(X + i * dx, Y - 2 * dy);
         if (!in) round++;
         else if (in == 3 && out >= 7) sharp++;
     }
 #undef ON
+#undef STEP
     return round && sides > 1 ? 0 : sharp ? 2 : sides < 3;
 }
 
