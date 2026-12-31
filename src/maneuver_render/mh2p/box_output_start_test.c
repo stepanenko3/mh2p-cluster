@@ -14,6 +14,10 @@
  * counts Audi's frames. "selfcheck" and "selfcheckown": is display 2 read
  * while our turn is up only where Audi's window could take the box back?
  *
+ * "guideend": the phone stops guiding (/tmp/komo_follow goes). Does the
+ * head-up display stay black until Audi's window is empty, for a limited time,
+ * and show the next turn, the phone's and Audi's guidance at once?
+ *
  * Copyright (c) 2026 CrEaK (https://github.com/CrEaK). GPL-3.0-or-later.
  */
 #include <stdio.h>
@@ -67,7 +71,8 @@ static const struct step nohud[] = {
 static const struct { const char *name; const struct step *s; int hud; } cases[] = {
     { "gap", gap, 1 }, { "hudgap", hudgap, 1 }, { "hudfirst", hudfirst, 1 }, { "silent", silent, 1 },
     { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 }, { "mirror", mirror, 1 },
-    { "mirrorplain", mirror, 1 }, { "selfcheck", mirror, 1 }, { "selfcheckown", own, 1 } };
+    { "mirrorplain", mirror, 1 }, { "selfcheck", mirror, 1 }, { "selfcheckown", own, 1 },
+    { "guideend", mirror, 1 } };
 
 static const struct step *g_steps;
 static int g_next = 0;
@@ -76,6 +81,7 @@ static struct _screen_context *g_ctxs[16];
 static double g_t0;
 static int g_posts[2], g_display_reads = 0;     /* our windows "20" and "60" posted; display 2 read */
 static screen_window_t g_posted[2];
+static int g_coloured = 0;                      /* pictures with a colour in them posted to our window "60" */
 static struct _screen_display { int id; } g_disp2 = { 2 };
 
 static double now(void) {
@@ -246,6 +252,12 @@ int screen_post_window(screen_window_t w, screen_buffer_t b, int n, const int *r
     int hud = !strcmp(w->id, "60");
     (void)b; (void)n; (void)r; (void)f;
     g_posts[hud]++; g_posted[hud] = w;
+    if (hud) {
+        int x, y, c = 0;
+        for (y = 0; y < w->sz[1]; y++)
+            for (x = 0; x < w->sz[0] * 4; x++) if (x % 4 != 3) c |= w->buf[0].p[(size_t)y * w->buf[0].stride + (size_t)x];
+        g_coloured += c != 0;
+    }
     return 0;
 }
 int screen_read_display(screen_display_t d, screen_buffer_t b, int n, const int *r, int f) {
@@ -302,6 +314,78 @@ static int mirror_case(int plain) {
     return bad;
 }
 
+static void audi_empties(void) {
+    int y;
+    for (y = 0; y < 240; y++) memset(g_w[1].buf[0].p + (size_t)y * g_w[1].buf[0].stride, 0, 480 * 4);
+}
+static const char *g_guide;
+static void guide(const char *text) {           /* what the JAR writes; NULL: takes the file away */
+    FILE *f;
+    if (!text) { remove(g_guide); return; }
+    f = fopen(g_guide, "w");
+    if (f) { fputs(text, f); fclose(f); }
+}
+static int hud_shows(int x, int y, int value) {
+    return g_posted[1] && g_posted[1]->buf[0].p[(size_t)y * g_posted[1]->buf[0].stride + (size_t)x * 4] == value;
+}
+static int guide_end_case(void) {
+    int bad = 0;
+#undef CHECK
+#define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL guideend: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+    guide(NULL);
+    turn_for(0.5, mirrors);
+    audi_draws(0, 60, 100, 101);
+    turn_for(0.13, mirrors);
+    CHECK(hud_shows(100, 101, 60), "without the phone's guidance Audi's picture is not there");
+    guide("1");
+    turn_for(0.2, turns);
+    turn_for(0.13, mirrors);        /* the next turn is far away: Audi's picture, as ever */
+    CHECK(hud_shows(100, 101, 60), "between two turns Audi's picture is not there");
+
+    turn_for(0.2, turns);           /* the end, our turn showing */
+    guide(NULL);
+    g_coloured = 0;
+    turn_for(0.4, mirrors);
+    audi_draws(0, 70, 100, 101);    /* the pair handed back */
+    turn_for(0.4, mirrors);
+    audi_empties();
+    turn_for(0.13, mirrors);
+    CHECK(g_coloured == 0, "%d pictures of Audi's after the phone's end", g_coloured);
+    CHECK(hud_shows(100, 101, 0), "not black after the phone's end");
+    turn_for(0.4, mirrors);
+    audi_draws(0, 80, 100, 101);    /* empty for a while, then something new */
+    turn_for(0.13, mirrors);
+    CHECK(hud_shows(100, 101, 80), "Audi's new picture does not show once its window was empty");
+
+    guide("1");                     /* the end, Audi's picture showing (a turn without a distance) */
+    turn_for(0.2, mirrors);
+    guide(NULL);
+    turn_for(0.1, mirrors);
+    g_coloured = 0;
+    turn_for(2.4, mirrors);
+    CHECK(g_coloured == 0 && hud_shows(100, 101, 0), "not black after the phone's end without a turn (%d pictures)", g_coloured);
+    turn_for(0.8, mirrors);         /* Audi's window never empty */
+    CHECK(hud_shows(100, 101, 80), "black for longer than the limit");
+
+    guide("1"); turn_for(0.2, turns); guide(NULL); turn_for(0.2, mirrors);
+    guide("1"); turn_for(0.13, mirrors);
+    CHECK(hud_shows(100, 101, 80), "the phone guides again, still black");
+    guide(NULL); turn_for(0.2, mirrors);
+    guide("0"); turn_for(0.13, mirrors);
+    CHECK(hud_shows(100, 101, 80), "Audi guides, still black");
+    guide(NULL); turn_for(0.13, mirrors);
+    CHECK(hud_shows(100, 101, 80), "black after Audi's own guidance");
+    guide("1"); turn_for(0.2, turns); guide(NULL); turn_for(0.2, mirrors);
+    memset(g_turn, 255, sizeof(g_turn));
+    g_coloured = 0;
+    turns();
+    CHECK(g_coloured == 1, "a new turn does not show at once");
+    guide("10"); turn_for(0.2, turns); guide(NULL); turn_for(0.13, mirrors);
+    CHECK(hud_shows(100, 101, 80), "black though the display was not the phone's");
+    guide(NULL);
+    return bad;
+}
+
 int main(int argc, char **argv) {
     screen_context_t ctx;
     unsigned i;
@@ -310,6 +394,8 @@ int main(int argc, char **argv) {
         if (argc > 1 && !strcmp(argv[1], cases[i].name)) break;
     if (i == sizeof(cases) / sizeof(cases[0])) return 2;
     setenv("CR_BOX_DUMP_DIR", "/nonexistent", 1);
+    g_guide = "out/box_output_start_test_guide";
+    setenv("CR_GUIDE_FILE", !strcmp(argv[1], "guideend") ? g_guide : "/nonexistent", 1);
     g_steps = cases[i].s;
     g_t0 = now();
     screen_create_context(&ctx, SCREEN_APPLICATION_CONTEXT);
@@ -325,6 +411,11 @@ int main(int argc, char **argv) {
             if (bad) printf("FAIL %s: display 2 read %d times\n", argv[1], g_display_reads);
         }
         if (!bad) printf("PASS %s\n", argv[1]);
+        return bad != 0;
+    }
+    if (!strcmp(argv[1], "guideend")) {
+        int bad = guide_end_case();
+        if (!bad) printf("PASS guideend\n");
         return bad != 0;
     }
     while (now() - g_t0 < 3.5) { mirrors(); nap(30); }
