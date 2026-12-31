@@ -9,6 +9,10 @@
  * box empty between the turns until the MMI restarted). Making a window takes
  * 150 ms, the time in which the navigation finishes in the case "gap".
  *
+ * The cases "ours", "audi" and "audicmd" ask which picture the head-up display
+ * gets during a turn: the renderer's, or with CR_HUD_AUDI=1 Audi's, also after
+ * the Java side's CMD_HUD_TURNS "on".
+ *
  * Copyright (c) 2026 CrEaK (https://github.com/CrEaK). GPL-3.0-or-later.
  */
 #include <stdio.h>
@@ -25,7 +29,7 @@
 #define DM 77
 
 struct _screen_buffer { unsigned char *p; int stride, w, h; };
-struct _screen_window { int pid, alive, sz[2]; char id[16]; struct _screen_buffer buf[2]; };
+struct _screen_window { int reads, pid, alive, sz[2]; char id[16]; struct _screen_buffer buf[2]; };
 struct _screen_pixmap { int sz[2]; struct _screen_buffer buf; };
 struct _screen_event { int type; screen_window_t win; };
 struct queued { int type; screen_window_t win; };
@@ -57,7 +61,8 @@ static const struct step nohud[] = {
 
 static const struct { const char *name; const struct step *s; int hud; } cases[] = {
     { "gap", gap, 1 }, { "hudgap", hudgap, 1 }, { "hudfirst", hudfirst, 1 }, { "silent", silent, 1 },
-    { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 } };
+    { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 },
+    { "ours", gap, 1 }, { "audi", gap, 1 }, { "audicmd", gap, 1 } };
 
 static const struct step *g_steps;
 static int g_next = 0;
@@ -88,8 +93,9 @@ static void play(void) {
         const struct step *s = &g_steps[g_next++];
         struct _screen_window *w = &g_w[s->win];
         if (s->type == SCREEN_EVENT_CREATE) {
-            w->sz[0] = 858; w->sz[1] = 322;
-            alloc_buf(&w->buf[0], 858, 322);
+            int hud = s->win == 1 || s->win == 3;       /* the head-up display's window is smaller */
+            w->sz[0] = hud ? 480 : 858; w->sz[1] = hud ? 240 : 322;
+            alloc_buf(&w->buf[0], w->sz[0], w->sz[1]);
         }
         w->alive = s->type != SCREEN_EVENT_CLOSE;
         w->pid = s->pid;
@@ -187,6 +193,7 @@ int screen_get_buffer_property_iv(screen_buffer_t b, int p, int *v) {
 }
 int screen_read_window(screen_window_t w, screen_buffer_t b, int n, const int *r, int f) {
     (void)b; (void)n; (void)r; (void)f;
+    w->reads++;
     return w->alive ? 0 : -1;
 }
 int screen_create_event(screen_event_t *p) { *p = (screen_event_t)calloc(1, sizeof(struct _screen_event)); return 0; }
@@ -223,11 +230,13 @@ int screen_read_display(screen_display_t d, screen_buffer_t b, int n, const int 
 int main(int argc, char **argv) {
     screen_context_t ctx;
     unsigned i;
-    int box, hud;
+    int box, hud, turn;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         if (argc > 1 && !strcmp(argv[1], cases[i].name)) break;
     if (i == sizeof(cases) / sizeof(cases[0])) return 2;
     setenv("CR_BOX_DUMP_DIR", "/nonexistent", 1);
+    turn = !strcmp(cases[i].name, "ours") ? 1 : !strncmp(cases[i].name, "audi", 4) ? 2 : 0;
+    setenv("CR_HUD_AUDI", turn == 2 ? "1" : "0", 1);
     g_steps = cases[i].s;
     g_t0 = now();
     screen_create_context(&ctx, SCREEN_APPLICATION_CONTEXT);
@@ -238,5 +247,15 @@ int main(int argc, char **argv) {
     hud = !hud_output_searching();
     printf("%s %s: box window %s, head-up display's %s\n", box && hud == cases[i].hud ? "PASS" : "FAIL", cases[i].name,
            box ? "found" : "not found", hud ? "found" : "not found");
+    if (turn && box && hud) {
+        static unsigned char pic[294 * 265 * 4];
+        int before = g_w[1].reads, k, reads;
+        if (!strcmp(cases[i].name, "audicmd")) { hud_output_set_turns(0); hud_output_set_turns(1); }
+        for (k = 0; k < 10; k++) { hud_output_post_picture(pic, 294, 265); nap(60); }
+        reads = g_w[1].reads - before;
+        printf("%s %s: during a turn Audi's window read %d times\n", (turn == 2 ? reads >= 8 : reads == 0) ? "PASS" : "FAIL",
+               cases[i].name, reads);
+        if (turn == 2 ? reads < 8 : reads != 0) return 1;
+    }
     return !(box && hud == cases[i].hud);
 }

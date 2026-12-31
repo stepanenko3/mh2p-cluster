@@ -108,7 +108,7 @@ boxstarttest: mh2p/box_output_start_test.c mh2p/box_output.c mh2p/hud_output.c m
 	@mkdir -p out
 	cc -std=gnu99 -Wall -Wextra -DPLATFORM_MH2P -Imh2p -Icommon mh2p/box_output_start_test.c \
 	  mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c -o out/box_output_start_test
-	@r=0; for c in gap hudgap hudfirst silent late again nohud; do \
+	@r=0; for c in gap hudgap hudfirst silent late again nohud ours audi audicmd; do \
 	  out/box_output_start_test $$c 2>out/box_output_start_test_$$c.log || r=1; done; exit $$r
 
 clean:

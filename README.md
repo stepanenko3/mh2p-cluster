@@ -154,6 +154,7 @@ Nothing has to be set. To change something, one file does it: copy `Mods/Cluster
 | `carplay_multitouch=0` | Turns off two-finger zoom, rotate and tilt for CarPlay on the MMI screen (on by default on P2711 and P2873 with the CarPlay map). |
 | `turn_animation=0` | Turns off the turn animation (on by default with the box or the head-up display arrow). A number from 20 to 5000 sets the least distance in metres before the turn (300 by default); at speed it starts earlier. |
 | `hud_distance=1` | The distance to the turn as a number on the head-up display, instead of the bar next to the animated arrow. |
+| `hud_audi_arrow=1` | Audi's own arrow on the head-up display instead of the animated one. The box in the cockpit keeps the animation. |
 | `carplay_park_sensors=0` | Audi's parking rule again: CarPlay makes way for the sensor picture, Audi's main menu after the camera (on by default on P2711 and P2873). |
 | `park_auto_camera=1` | The camera opens by itself when the parking sensors come on while driving slowly, shows the rear view when you engage reverse gear, and the front view again when you leave it. |
 | `map_max_fps=30` | CarPlay's cockpit map with 30 pictures a second, as up to beta 7. |

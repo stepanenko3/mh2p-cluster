@@ -24,6 +24,8 @@
 /* ctx: the application context our window is made in. CR_HUD=0 turns all of
  * this off; CR_HUD=2 makes our window on a car without Audi's too (a test of
  * making, filling and posting it: nothing shows it there). */
+/* CR_HUD_AUDI=1 (hud_audi_arrow=1 in settings.txt): Audi's picture stays there
+ * during a turn too. CMD_HUD_TURNS does not change that. */
 void hud_output_init(screen_context_t ctx);
 
 /* A window a window manager event named (wm: that context; type: the event's). */

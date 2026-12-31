@@ -330,6 +330,7 @@ backup_and_remove "$CLUSTER_DIR/altscreen_pf.sh"
 # Turn animation (turn_animation): the marker first, so turn_anim.sh does not
 # start the renderer again, then the renderer and its files.
 [[ -f "$CLUSTER_DIR/turn_anim" ]] && rm -f "$CLUSTER_DIR/turn_anim" && print "remove:            $CLUSTER_DIR/turn_anim" && note "remove $CLUSTER_DIR/turn_anim"
+[[ -f "$CLUSTER_DIR/turn_anim_hudaudi" ]] && rm -f "$CLUSTER_DIR/turn_anim_hudaudi" && print "remove:            $CLUSTER_DIR/turn_anim_hudaudi" && note "remove $CLUSTER_DIR/turn_anim_hudaudi"
 [[ -f "$CLUSTER_DIR/turn_anim_hudnum" ]] && rm -f "$CLUSTER_DIR/turn_anim_hudnum" && print "remove:            $CLUSTER_DIR/turn_anim_hudnum" && note "remove $CLUSTER_DIR/turn_anim_hudnum"
 slay -f maneuver_render 2>/dev/null
 [[ -f "$CLUSTER_DIR/maneuver_render" ]] && backup_and_remove "$CLUSTER_DIR/maneuver_render"

@@ -238,6 +238,7 @@ Audi's own navigation on the unit; without it the animation stays off.
 | `turn_animation=0` | No animation, Audi's box and the arrow as before. |
 | `turn_animation=500` | From at least 500 m before the turn (any number from 20 to 5000; 300 by default). |
 | `hud_distance=1` | On the head-up display the distance as a number ("200 m") instead of the bar. `0` is the bar again. |
+| `hud_audi_arrow=1` | On the head-up display Audi's own arrow instead of the animated one. The box keeps the animation. `0` is the animation again. |
 
 New in beta 8: at speed the animation starts earlier, about 22 s before the turn (610 m at
 100 km/h, 1500 m at most), and before exits and forks from 96 km/h on at 2.1 km. *Turn Animation

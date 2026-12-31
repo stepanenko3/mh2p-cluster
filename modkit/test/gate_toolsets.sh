@@ -499,6 +499,17 @@ printf 'turn_box=0\nhud_navigation=0\n' > "$SF"; out=$(run)
 [[ ! -f $TA && ! -f $AC/maneuver_render && ! -f $AC/komo_rename ]] && echo "$out" | grep -q 'turn animation:    OFF (on by default with turn_box or hud_navigation' && res "S box and head-up display off: no turn animation by default" PASS || { res "S turn animation without box and head-up display" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|window names'; }
 printf 'turn_box=0\nhud_navigation=1\n' > "$SF"; out=$(run)
 [[ "$(cat $TA 2>/dev/null)" == 300 && -x $AC/maneuver_render ]] && res "S head-up display alone: the turn animation is on by default" PASS || { res "S turn animation with the head-up display alone" FAIL; ls $AC; echo "$out" | grep 'turn animation'; }
+# hud_audi_arrow: Audi's arrow on the head-up display, the animation in the box, off by default
+HA=$AC/turn_anim_hudaudi
+rm -f "$SF"; out=$(run)
+[[ ! -e $HA ]] && ! echo "$out" | grep -q 'hud arrow:' && res "S hud_audi_arrow not set: the animation, no marker, no word" PASS || { res "S hud_audi_arrow default" FAIL; echo "$out" | grep 'hud arrow'; }
+printf 'hud_audi_arrow=1\nhud_distance=1\n' > "$SF"; out=$(run)
+[[ -f $HA && -f $TA && -f $AC/maneuver_render && ! -f $AC/turn_anim_nohud ]] && echo "$out" | grep -q "hud arrow:         Audi's own (hud_audi_arrow=1" && echo "$out" | grep -q 'hud distance:      not seen while hud_audi_arrow=1' && res "S hud_audi_arrow=1: marker set, the renderer stays" PASS || { res "S hud_audi_arrow=1" FAIL; ls $AC; echo "$out" | grep 'hud '; }
+printf 'hud_audi_arrow=0\n' > "$SF"; out=$(run)
+[[ ! -e $HA && -f $TA ]] && echo "$out" | grep -q "hud arrow:         removed $HA" && res "S hud_audi_arrow=0: back to the animation" PASS || { res "S hud_audi_arrow=0" FAIL; echo "$out" | grep 'hud arrow'; }
+printf 'hud_audi_arrow=1\n' > "$SF"; out=$(run)
+printf 'hud_audi_arrow=1\nturn_animation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HA && ! -f $TA ]] && echo "$out" | grep -q 'hud arrow:         hud_audi_arrow=1 has nothing to do' && res "S hud_audi_arrow=1 without the animation: nothing to do, marker out" PASS || { res "S hud_audi_arrow without animation" FAIL; echo "$out" | grep 'hud arrow'; }
 # hud_distance: the number instead of the bar on the head-up display, off by default
 HN=$AC/turn_anim_hudnum
 rm -f "$SF"; out=$(run)

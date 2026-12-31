@@ -70,6 +70,7 @@ static double g_last_mirror = 0.0;
 static unsigned g_read_failures = 0, g_mirrors = 0, g_pictures = 0;
 static const unsigned char *g_last_rgba = NULL;
 static int g_last_w = 0, g_last_h = 0;
+static int g_audi_arrow = 0;            /* CR_HUD_AUDI=1: Audi's own picture during a turn too, never ours */
 static int g_number = 0;                /* CR_HUD_NUMBER=1: the distance as a number instead of the bar */
 static char g_num_text[41] = "";
 static int g_num_top = 0;
@@ -250,15 +251,17 @@ static void take_audi(screen_window_t w, int pid) {
 }
 
 void hud_output_init(screen_context_t ctx) {
-    const char *e = getenv("CR_HUD"), *n = getenv("CR_HUD_NUMBER");
+    const char *e = getenv("CR_HUD"), *n = getenv("CR_HUD_NUMBER"), *a = getenv("CR_HUD_AUDI");
     g_ctx = ctx;
     g_on = !(e && e[0] == '0');
     g_force = e && e[0] == '2';
     g_number = n && n[0] == '1';
+    g_audi_arrow = a && a[0] == '1';
     fprintf(stderr, "hud: %s\n", !g_on ? "off (CR_HUD=0)"
             : g_force ? "test: our window \"" HUD_ID "\" is made without Audi's as well (CR_HUD=2)"
             : "on where Audi's navigation has a window \"" HUD_ID "\" (head-up display)");
-    if (g_on) fprintf(stderr, "hud: the distance to the turn as a %s\n", g_number ? "number (CR_HUD_NUMBER=1)" : "bar");
+    if (g_on && g_audi_arrow) fprintf(stderr, "hud: Audi's own arrow during a turn too (CR_HUD_AUDI=1)\n");
+    else if (g_on) fprintf(stderr, "hud: the distance to the turn as a %s\n", g_number ? "number (CR_HUD_NUMBER=1)" : "bar");
     if (g_on && g_force) {
         g_size_ok = 1;
         make_ours("test, no window of Audi's");
@@ -355,7 +358,7 @@ void hud_output_set_turns(int on) {
 void hud_output_post_picture(const unsigned char *rgba, int w, int h) {
     if (!g_on) return;
     if (!g_win && !g_retake) return;
-    if (!g_size_ok || !g_turns_on) { hud_output_mirror(); return; }
+    if (!g_size_ok || !g_turns_on || g_audi_arrow) { hud_output_mirror(); return; }
     g_last_rgba = rgba; g_last_w = w; g_last_h = h;
     if (!g_showing) {
         g_showing = 1;
