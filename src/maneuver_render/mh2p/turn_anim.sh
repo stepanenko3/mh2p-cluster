@@ -77,7 +77,11 @@ while [[ -f "$DIR/turn_anim" ]]; do
         [[ -f "$DIR/turn_anim_nohud" ]] && hud=0
         [[ -f "$DIR/turn_anim_hudtest" ]] && hud=2    # test on a car without the display, see hud_output.h
         [[ $as -eq 1 ]] && hud=0
-        CR_BOX_AS=$as CR_HUD=$hud CR_BOX=1 "$DIR/maneuver_render" --size=294x265 --bar --sweep --header --view=0.74,-0.15,-0.03 --flag="$DIR/flag_atlas.rgba" > "$LOG" 2>&1
+        # hud_distance=1 in settings.txt: the distance as a number on the
+        # head-up display instead of the bar
+        num=0
+        [[ -f "$DIR/turn_anim_hudnum" ]] && num=1
+        CR_BOX_AS=$as CR_HUD=$hud CR_HUD_NUMBER=$num CR_BOX=1 "$DIR/maneuver_render" --size=294x265 --bar --sweep --header --view=0.74,-0.15,-0.03 --flag="$DIR/flag_atlas.rgba" > "$LOG" 2>&1
         rc=$?
         up=$((SECONDS - t0))
         print "turn_anim: ended with $rc after $up s" >> "$START_LOG" 2>/dev/null

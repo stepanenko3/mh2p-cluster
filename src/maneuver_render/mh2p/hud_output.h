@@ -52,4 +52,9 @@ void hud_output_set_turns(int on);
 
 void hud_output_shutdown(void);
 
+/* The distance for the next picture, used with CR_HUD_NUMBER=1 only (hud_distance=1 in
+ * settings.txt): the sender's text, whether the lane row takes the bottom of the picture (the
+ * number goes to the top then), and the picture's opacity. */
+void hud_output_set_distance(const char *text, int at_top, float alpha);
+
 #endif

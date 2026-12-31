@@ -12,7 +12,7 @@ SCENE_SRC = scene/scene.cpp scene/geometry.cpp scene/layout.cpp scene/lane_panel
 DEMO_SRC  = mh2p/maneuver_demo.c
 COMMON    = -O2 -Wall -Icommon -Imh2p -I.
 
-.PHONY: mac mh2p probe boxtest composetest boxastest boxstarttest clean
+.PHONY: mac mh2p probe boxtest composetest hudcomposetest boxastest boxstarttest clean
 
 # ---- macOS preview -------------------------------------------------------
 MAC_OUT  = out/mac
@@ -87,6 +87,12 @@ composetest: mh2p/box_compose_test.c mh2p/box_compose.c mh2p/box_compose.h
 	@mkdir -p out
 	cc -std=c99 -Wall -Wextra -Imh2p mh2p/box_compose_test.c mh2p/box_compose.c -o out/box_compose_test
 	out/box_compose_test
+
+# ---- the head-up display's picture with bar and number; PICTURES= the renderer's own (CMD_SCREENSHOT) ----
+hudcomposetest: mh2p/hud_compose_test.c mh2p/hud_compose.c mh2p/hud_compose.h mh2p/font_atlas.h
+	@mkdir -p out
+	cc -std=c99 -Wall -Wextra -fsanitize=address,undefined -Imh2p mh2p/hud_compose_test.c mh2p/hud_compose.c -o out/hud_compose_test
+	out/hud_compose_test $(PICTURES)
 
 # ---- box_output.c on the Asian firmware (CR_BOX_AS=1), against a fake Screen ----
 boxastest: mh2p/box_output_as_test.c mh2p/box_as_fake.c mh2p/box_output.c mh2p/box_compose.c mh2p/box_compose.h mh2p/box_output.h
