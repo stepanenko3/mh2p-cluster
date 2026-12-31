@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession"]
+          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession", "config"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -75,7 +75,7 @@ def build(src, name, fault, dst):
         every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
         t = rnd.randint(5000, 12000)
         while t < end - 6000:
-            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession")]), t)); t += rnd.randint(14000, 22000)
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession", "config")]), t)); t += rnd.randint(14000, 22000)
     for fault, mid in plan:
         if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
         if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
@@ -89,11 +89,11 @@ def build(src, name, fault, dst):
         if fault == "black": rows = cover(rows, "black", mid, mid + 5000)
         if fault == "call": rows = cover(rows, "call", mid, mid + 8000)
         if fault == "drops": rows = [r for i, r in enumerate(rows) if not i or rnd.random() > .4]
-        if fault in ("freeze", "frozen"):       # the video stops for 4 s, or nearly to the end; on a whole picture, not on one between two cards
+        if fault in ("freeze", "frozen", "config"):       # the video stops for 4 s, or nearly to the end; on a whole picture, not on one between two cards
             i = next((i for i in range(1, len(rows)) if rows[i][0] >= mid - 200 and rows[i][2:] == rows[i - 1][2:]), 0)
             a = rows[i][0]; b = a + 4000 if fault == "freeze" else max(a + 10000, end - 8000)
             rows = [r for r in rows if not a < r[0] < b]
-            still.append((a, b)); ev += [(a, "video 0"), (b, "video 1")]
+            still.append((a, b)); ev += [(a, "video 2" if fault == "config" else "video 0"), (b, "video 1")]
         if fault == "late": rows = [rows[0]] + [(r[0] + 700,) + r[1:] for r in rows[1:]]; end = end0 + 700
         if fault == "blind": ev += [(mid, "blind 1"), (mid + 4000, "blind 0")]; off.append((mid, mid + 4000))
         stuck = mid if fault == "stuck" else 0          # fails until the display is opened anew: at once, but not twice in 30 s

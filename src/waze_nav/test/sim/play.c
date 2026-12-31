@@ -13,7 +13,7 @@ static char g_work[256], g_frame[64], g_last[8192];
 static event *g_ev;
 static int g_n, g_i, g_blind, g_fd = -1, g_last_n = -1, g_ring = -1, g_still;
 static uint32_t g_total = 0xffff0000u;           /* wraps on the way, as it does in a car every 4 GB */
-static long long g_look;
+static long long g_look, g_config;
 
 static const char *in_work(const char *n) { static char p[400]; snprintf(p, sizeof(p), "%s/%s", g_work, n); return p; }
 
@@ -87,12 +87,12 @@ long long play_next(void) { return g_i < g_n && g_ev[g_i].t < g_look ? g_ev[g_i]
 int play_until(long long t) {
     while (play_next() <= t) {
         event *e;
-        if (!(g_i < g_n && g_ev[g_i].t <= g_look)) { look(g_look); if (!g_still) video(); g_look += 250; continue; }
+        if (!(g_i < g_n && g_ev[g_i].t <= g_look)) { look(g_look); if (!g_still || (g_still == 2 && g_look >= g_config + 3000)) { video(); g_config = g_look; } g_look += 250; continue; }
         e = &g_ev[g_i++];
         if (!strcmp(e->verb, "frame")) snprintf(g_frame, sizeof(g_frame), "%s", e->arg);
         else if (!strcmp(e->verb, "blind")) g_blind = atoi(e->arg);
         else if (!strcmp(e->verb, "map")) { touch("session", atoi(e->arg)); touch("video", atoi(e->arg)); }
-        else if (!strcmp(e->verb, "video")) g_still = !atoi(e->arg);
+        else if (!strcmp(e->verb, "video")) g_still = atoi(e->arg) == 2 ? 2 : !atoi(e->arg);     /* 2: no pictures, but the stream's configuration every 3 s */
         else if (!strcmp(e->verb, "nofile")) { close(g_fd); g_fd = -1; unlink(in_work("cluster_cp.state")); }
         else if (!strcmp(e->verb, "state")) phone_writes(e->arg);
         else if (!strcmp(e->verb, "crash")) return 1;

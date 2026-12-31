@@ -357,10 +357,25 @@ static void video_tests(void) {
     OK(wn_video_still(&v, 5000) == 0, "found when it is there");
     OK(wn_video_still(&v, 5400) == 400, "nothing new for 400 ms");
     h[2] += 0x20; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && h[2] < 100, "the counter starts over at 4 GB");
-    OK(wn_video_still(&v, 5500) == 0, "new bytes");
-    OK(wn_video_still(&v, 605500) == 600000, "ten minutes without any");
-    h[1] = 200; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 605600) == 600100, "only the counter counts");
-    h[2] = 0; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 605700) == 0, "a ring begun anew");
+    OK(wn_video_still(&v, 5500) == 500, "new bytes, once");
+#define MORE(t) (h[2] += 0x20, pwrite(fd, h, sizeof(h), 0) == sizeof(h) ? wn_video_still(&v, t) : -9)
+    OK(MORE(5530) == 530 && MORE(5560) == 0, "a video that runs");
+    OK(wn_video_still(&v, 605560) == 600000, "ten minutes without any");
+    h[1] = 200; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 605600) == 600040, "only the counter counts");
+    h[2] = 0; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 605700) > 0 && MORE(605730) > 0 && MORE(605760) == 0, "a ring begun anew");
+    { long long t = 700000, from; int k, twice, over = 0;
+      for (twice = 0; twice < 2; twice++) {     /* pictures, then only the configuration every 3 s, once or twice */
+          for (k = 0; k < 90; k++) MORE(t += 33);
+          OK(wn_video_still(&v, t) == 0, "runs"); from = t; over = 0;
+          for (k = 1; k <= 1500; k++) { long s = k % 300 == 0 || (twice && k > 4 && k % 300 == 4) ? MORE(from + k * 10) : wn_video_still(&v, from + k * 10); if (k >= 250 && s < WN_VIDEO_STILL_MS) over++; }
+          OK(!over, "still for 15 s, %d looks said it runs", over); t = from + 15000;
+          for (k = 0; k < 3; k++) MORE(t += 33);
+          OK(wn_video_still(&v, t) == 0, "runs again after 3 pictures");
+      }
+      for (k = 0, over = 0; k < 600; k++) { from = t + (k % 5 ? 33 : 900); while ((t += 10) < from) if (wn_video_still(&v, t) >= WN_VIDEO_STILL_MS) over++; if (MORE(t) >= WN_VIDEO_STILL_MS) over++; }
+      OK(!over, "gaps of 900 ms: %d looks said it stands", over);
+      for (k = 0, over = 0; k < 50; k++) if (MORE(t += 1500) >= WN_VIDEO_STILL_MS) over++;
+      OK(!over, "a slow program, looks 1.5 s apart: %d", over); }
     h[0] = 0; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 609000) == -1, "not altscreen's ring");
     wn_video_close(&v); wn_video_close(&v);
     close(fd); unlink(p);
