@@ -79,6 +79,22 @@
 # program. With all three lines at 0 the hook is taken out again and the
 # navigation program is the car's own file, byte for byte.
 
+# The way round a roundabout. Some phones go on to the next turn at the entry
+# of a roundabout already; the roundabout then stays in the box and on the
+# head-up display for the time the way round takes, 4 to 12 s.
+#   1 = the roundabout stays (default)
+#   0 = the next turn at once, also while you are still looking for the exit
+#roundabout_hold=1
+
+# Two turns that follow at once, the next one within the animation's distance
+# and 60 m or more away.
+#   1 = Audi's picture for 1.2 s, then the next turn fades in (default)
+#   0 = the animation goes from one turn to the next, without Audi's picture;
+#       the new distance shows at once, the old arrow turns away within 1 s
+# A next turn that is farther away than the animation's distance shows as
+# Audi's picture with both.
+#turn_gap=1
+
 # CarPlay's turn data for the box and the head-up display. The installer turns
 # it on by itself as soon as turn_box or hud_navigation is on; set it only to
 # overrule that.

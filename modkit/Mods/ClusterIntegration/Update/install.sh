@@ -285,6 +285,13 @@ esac
 #   turn_animation_rename=0|1  with the turn animation: Audi's box and head-up
 #                           display windows get names the display manager
 #                           does not take (1, the default); 0 leaves them
+#   roundabout_hold=0|1     1, the default: when the phone goes on to the next
+#                           turn at the entry of a roundabout, the roundabout
+#                           stays for the time the way round takes (4 to 12 s);
+#                           0 = the next turn at once
+#   turn_gap=0|1            with the turn animation: 1, the default: Audi's
+#                           picture for 1.2 s between two turns that follow at
+#                           once; 0 = the animation goes from one to the other
 #   carplay_turns=0|1       carplay_turns.txt; without the key it follows
 #                           turn_box and hud_navigation
 #   carplay_phone=0|1       carplay_phone.txt; CarPlay calls in the cockpit,
@@ -345,6 +352,7 @@ if [[ -f "$SETTINGS_SRC" ]]; then
          /^(carplay_map|turn_box|turn_box_on_map|destination_flag|carplay_turns|carplay_phone|carplay_phone_log|carplay_multitouch|daemon_log|carplay_park_sensors|turn_animation_rename|park_auto_camera|park_reverse_view|cockpit_menu|aa_view_insets|aa_arrival|aa_arrival_line)=[01]$/ { print; next }
          /^hud_navigation=[012]$/ { print; next }
          /^carplay_wired=[012]$/ { print; next }
+         /^(roundabout_hold|turn_gap)=[01]$/ { print; next }
          /^turn_animation=[0-9]+$/ { print; next }
          /^cockpit_size=([0-9]+[xX][0-9]+|auto)$/ { print tolower($0); next }
          /^(map_area_large|map_area_small|map_area_sport_large|map_area_sport_small|map_area_sport_wide|map_size_mm|map_turn_card|map_arrival_line|map_speed_limit|map_ports|map_keyframe_ms|map_max_fps|map_view_anim_ms|map_view_adjacent|zoom_invert|zoom_restore|zoom_per_view|zoom_max|zoom_step_ms)=[0-9]+(,[0-9]+)*$/ { print; next }
@@ -2170,6 +2178,45 @@ if [[ -f "$MOD_PATH/navhook/navhook.sh" ]]; then
 else
     [[ -f "$CLUSTER_DIR/komo_rename" ]] && rm -f "$CLUSTER_DIR/komo_rename" && print "window names:      removed $CLUSTER_DIR/komo_rename" && note "remove $CLUSTER_DIR/komo_rename"
 fi
+
+# roundabout_hold and turn_gap: two pauses of the JAR before the phone's next
+# turn. Both are on without a file; 0 puts in the file that switches the pause
+# off (HudTurnFeed.HOLD_OFF, TurnAnimation MARKER + "_nogap"). The JAR looks for
+# it at every turn, so it counts at once. Without a 0 in settings.txt the files
+# go, also one made by hand over SSH.
+# pause_switch KEY FILE USED TAG OFF ON NEEDS: USED = 1 where the pause exists.
+pause_switch() {
+    typeset v f
+    eval "v=\${SET_$1:-}"
+    f="$CLUSTER_DIR/$2"
+    if [[ "$v" == 0 && $3 -eq 1 ]]; then
+        if [[ ! -f "$f" ]]; then
+            print 0 2>/dev/null > "$f" && note "add $f"
+        fi
+        if [[ -f "$f" ]]; then
+            print "$4 OFF ($1=0 in settings.txt: $5)"
+        else
+            print "$4 WARN $f could not be written, the pause stays"
+        fi
+        return
+    fi
+    [[ -f "$f" ]] && rm -f "$f" && print "$4 removed $f" && note "remove $f"
+    if [[ "$v" == 0 ]]; then
+        print "$4 $1=0 has nothing to do ($7)"
+    elif [[ -n "$v" ]]; then
+        print "$4 ON ($1=1 in settings.txt: $6)"
+    fi
+}
+PAUSE_FEED=0
+[[ $WANT_BOX -eq 1 || $WANT_HUD -gt 0 ]] && PAUSE_FEED=1
+pause_switch roundabout_hold roundabout_nohold $PAUSE_FEED "roundabout hold:  " \
+    "the phone's next turn shows at once" \
+    "a roundabout stays while the car goes round" \
+    "neither turn_box nor hud_navigation is on"
+pause_switch turn_gap turn_anim_nogap $WANT_ANIM "turn gap:         " \
+    "the animation goes from one turn to the next" \
+    "Audi's picture for 1.2 s between two turns that follow at once" \
+    "no turn animation here"
 
 # The wrappers go in last. A swap that did not go through is named again at
 # the end of the log (INSTALL_FAILED), so the run does not close with a bare
