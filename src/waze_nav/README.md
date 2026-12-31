@@ -14,13 +14,14 @@ display 2 (cockpit picture) -> card -> arrow + distance -> filter -> /tmp/cluste
 |---|---|
 | `wn_reader.c` | finds the card in the picture, reads arrow and distance (m, km, ft, mi), says why when it cannot |
 | `wn_filter.c` | two equal readings before a turn shows; the distance does not jump up; gone after three looks (0.5 s at least) without a card, 1.5 s with an unknown turn on it, or 3 s with one that cannot be read |
+| `wn_video.c` | does the phone's video still come? Reads the byte counter of `altscreen.so`'s ring; nothing new for 2.5 s: what is on the display is old, the turn goes |
 | `wn_state.c` | reads and writes the state file next to `dio_cluster.so`, which keeps it open: in place, in one write, marked as ours |
 | `source_screen.c` | the picture on the unit (`screen_read_display`, read only), turned into greys only where the reader looks; `source_file.c` the same from files |
 | `waze_nav.sh` | starts it at boot, starts it again (10 times at most), keeps the log |
 
 Rules it keeps:
 
-- It writes the state file, its log and, with `probe`, one picture. Nothing goes to the car's assistants or its buses.
+- It writes the state file, its log and, with `probe`, `log` and `trial`, pictures of the cockpit (at most 192, 50 MB). Nothing goes to the car's assistants or its buses.
 - Nothing is better than something wrong: an icon or a number it is not sure of shows nothing.
 - An app with guidance of its own (Google Maps, Apple Maps) comes first; ours is taken back at once.
 

@@ -6,6 +6,7 @@
 #include "../wn_filter.h"
 #include "../wn_shot.h"
 #include "../wn_state.h"
+#include "../wn_video.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -39,6 +40,7 @@ static void filter_tests(void) {
     wn_filter_init(&f, 0); now = 0;
     see(WN_RIGHT, 0, 300, 400); OK(!f.now.active, "one reading is not enough");
     see(WN_RIGHT, 0, 300, 400); OK(SHOWS(WN_RIGHT, 300), "two are"); id = f.now.id;
+    OK(f.first_ms == 400, "first seen at %lld", f.first_ms);
     for (m = 290; m >= 10; m -= 10) { see(WN_RIGHT, 0, m, 700); OK(SHOWS(WN_RIGHT, m) && f.now.id == id, "counts down to %ld", m); }
     /* the same turn again: a new one, after two readings */
     see(WN_RIGHT, 0, 450, 400); OK(SHOWS(WN_RIGHT, 10), "no jump up at once");
@@ -306,6 +308,30 @@ static void shot_tests(void) {
     free(px); fclose(log);
 }
 
+/* The phone's video: comes, stands still, comes again; no ring, one not made yet, somebody else's. */
+static void video_tests(void) {
+    uint32_t h[4] = { 0x48323634u, 100, 0xfffffff0u, 1 };
+    char p[300];
+    wn_video v;
+    int fd;
+    snprintf(p, sizeof(p), "%s.ring", path); unlink(p);
+    wn_video_init(&v, p);
+    OK(wn_video_still(&v, 1000) == -1, "no ring");
+    fd = open(p, O_RDWR | O_CREAT, 0644);
+    OK(wn_video_still(&v, 3000) == -1, "a ring of no size yet");
+    OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h), "written");
+    OK(wn_video_still(&v, 5000) == 0, "found when it is there");
+    OK(wn_video_still(&v, 5400) == 400, "nothing new for 400 ms");
+    h[2] += 0x20; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && h[2] < 100, "the counter starts over at 4 GB");
+    OK(wn_video_still(&v, 5500) == 0, "new bytes");
+    OK(wn_video_still(&v, 605500) == 600000, "ten minutes without any");
+    h[1] = 200; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 605600) == 600100, "only the counter counts");
+    h[2] = 0; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 605700) == 0, "a ring begun anew");
+    h[0] = 0; OK(pwrite(fd, h, sizeof(h), 0) == sizeof(h) && wn_video_still(&v, 609000) == -1, "not altscreen's ring");
+    wn_video_close(&v); wn_video_close(&v);
+    close(fd); unlink(p);
+}
+
 /* The record of the unit: the ends of logs, where they go, and that it stops with its marker. */
 static void health_tests(void) {
     char d[256], a[300], b[300], text[400] = "";
@@ -347,7 +373,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     snprintf(path, sizeof(path), "%s/waze_nav_unit.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    filter_tests(); blank_tests(); state_tests(); shot_tests(); health_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
+    filter_tests(); blank_tests(); state_tests(); shot_tests(); health_tests(); video_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
     unlink(path);
     printf("%d checks, %d failed\n", all, bad);
     return bad != 0;

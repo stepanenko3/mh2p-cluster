@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug", "flap", "noname", "blink", "stuck", "window"]
+          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -49,7 +49,7 @@ def guided(a, t):
 
 def build(src, name, fault, dst):
     """Writes dst/timeline.txt with one fault in it. Returns what is on the display, [(ms, picture, turn, angle, m, n)],
-    and the times (from, to) in which the phone guides itself."""
+    the times (from, to) in which the phone guides itself, and those in which its video stands still."""
     base = os.path.join(src, name)
     fr = [l.split() for l in open(base + "/frames.txt")]
     tr = [l.split() for l in open(base + "/truth.txt")]
@@ -59,7 +59,7 @@ def build(src, name, fault, dst):
     end = rows[-1][0] + step
     rnd = random.Random(name + fault)
     app = ["Waze"]
-    guides, off, ev, every, first, end0 = [], [], [(0, "map 1")], 2130, 40, end
+    guides, off, still, ev, every, first, end0 = [], [], [], [(0, "map 1")], 2130, 40, end
     none = lambda k, t: (t, "extra/frames/%s.wns" % k, "none", 0, 0, 0)
 
     def cover(rows, kind, a, b):
@@ -75,7 +75,7 @@ def build(src, name, fault, dst):
         every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
         t = rnd.randint(5000, 12000)
         while t < end - 6000:
-            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window")]), t)); t += rnd.randint(14000, 22000)
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen")]), t)); t += rnd.randint(14000, 22000)
     for fault, mid in plan:
         if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
         if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
@@ -89,9 +89,11 @@ def build(src, name, fault, dst):
         if fault == "black": rows = cover(rows, "black", mid, mid + 5000)
         if fault == "call": rows = cover(rows, "call", mid, mid + 8000)
         if fault == "drops": rows = [r for i, r in enumerate(rows) if not i or rnd.random() > .4]
-        if fault == "freeze":                   # on a whole picture, not on one between two cards
+        if fault in ("freeze", "frozen"):       # the video stops for 4 s, or nearly to the end; on a whole picture, not on one between two cards
             i = next((i for i in range(1, len(rows)) if rows[i][0] >= mid - 200 and rows[i][2:] == rows[i - 1][2:]), 0)
-            rows = [r for r in rows if not rows[i][0] < r[0] < rows[i][0] + 4000]
+            a = rows[i][0]; b = a + 4000 if fault == "freeze" else max(a + 10000, end - 8000)
+            rows = [r for r in rows if not a < r[0] < b]
+            still.append((a, b)); ev += [(a, "video 0"), (b, "video 1")]
         if fault == "late": rows = [rows[0]] + [(r[0] + 700,) + r[1:] for r in rows[1:]]; end = end0 + 700
         if fault == "blind": ev += [(mid, "blind 1"), (mid + 4000, "blind 0")]; off.append((mid, mid + 4000))
         stuck = mid if fault == "stuck" else 0          # fails until the display is opened anew: at once, but not twice in 30 s
@@ -121,7 +123,7 @@ def build(src, name, fault, dst):
     rows.append(none("empty", end)); ev.append((end, "frame ../../drives/extra/frames/empty.wns"))
     ev.sort(key=lambda e: e[0])
     open(dst + "/timeline.txt", "w").writelines("%d %s\n" % e for e in ev)
-    return rows, guides, off, end + 4000
+    return rows, guides, off, still, end + 4000
 
 
 def outputs(text):
@@ -149,11 +151,11 @@ def hud(states, lines):
     return out
 
 
-def score(rows, guides, off, end, shown, slow=400):
+def score(rows, guides, off, still, end, shown, slow=400):
     """At every look of the JAR: is what it shows what the display said, or said a moment ago?"""
     times, st = [r[0] for r in rows], [t for t, _ in shown]
     now = lambda t: rows[max(0, bisect.bisect_right(times, t) - 1)]
-    r = dict(looks=0, right=0, held=0, wrong=0, empty=0, silent=0, slant=0, dist=0, dist_right=0, no_dist=0, dist_err=[], late=[], missed=[], man=0, guide=0, guide_bad=0)
+    r = dict(looks=0, right=0, held=0, wrong=0, empty=0, silent=0, slant=0, dist=0, dist_right=0, no_dist=0, dist_err=[], late=[], missed=[], man=0, guide=0, guide_bad=0, stale=0)
     marks, first, seen = [], {}, {}
     begins = {}                                 # the first picture of each manoeuvre
     for x in rows:
@@ -170,12 +172,14 @@ def score(rows, guides, off, end, shown, slow=400):
             else: marks.append((t, "phone"))
             continue
         cur = now(t)
-        blind = any(a <= t < b for a, b in off)
+        blind = any(a <= t < b for a, b in off) or any(a + 2000 <= t < b for a, b in still)      # may it be empty?
         if cur[2] != "none" and not blind: seen.setdefault(cur[5], [t, t, cur]); seen[cur[5]][1] = t
         r["looks"] += 1
         if v is None:
             r["empty" if cur[2] == "none" or blind else "silent"] += 1
             marks.append((t, "empty" if cur[2] == "none" or blind else "silent")); continue
+        if any(a + HOLD + slow <= t < b for a, b in still):     # the picture still says so, but it is an old one
+            r["stale"] += 1; r["wrong"] += 1; marks.append((t, "wrong")); continue
         ok = cur[2] != "none" and fits(v, cur[2], cur[3])
         lo = max(0, bisect.bisect_right(times, t - HOLD - slow) - 1)
         past = rows[lo:bisect.bisect_right(times, t)]
@@ -286,10 +290,10 @@ def main():
     res = []
     for j, g, ls in zip(jobs, got, parsed):
         sh = hud(g[0], ls)
-        r, marks = score(j[4], j[5], j[6], j[7], sh, int(o.get("slow", 400)))
+        r, marks = score(j[4], j[5], j[6], j[7], j[8], sh, int(o.get("slow", 400)))
         r["blinks"] = blinks(j[4], sh)
-        res.append(dict(drive=j[0], fault=j[1], end=j[7], rows=j[4], reads=g[1], hud=sh, states=g[0], marks=marks, score=r))
-    tot = dict((k, sum(x["score"][k] for x in res)) for k in ("man", "looks", "right", "held", "wrong", "silent", "slant", "dist", "dist_right", "no_dist", "guide", "guide_bad", "blinks"))
+        res.append(dict(drive=j[0], fault=j[1], end=j[8], rows=j[4], reads=g[1], hud=sh, states=g[0], marks=marks, score=r))
+    tot = dict((k, sum(x["score"][k] for x in res)) for k in ("man", "looks", "right", "held", "wrong", "silent", "slant", "dist", "dist_right", "no_dist", "guide", "guide_bad", "blinks", "stale"))
     tot["missed"] = sum(len(x["score"]["missed"]) for x in res)
     late = sorted(l for x in res for l in x["score"]["late"]); err = [e for x in res for e in x["score"]["dist_err"]]
     tot["late_mid"], tot["late_max"] = (late[len(late) // 2], late[-1]) if late else (0, 0)
@@ -304,6 +308,7 @@ def main():
             print("%-28s manoeuvres %d, missed %s; looks: right %d, held %d, wrong %d, silent %d; distance %d/%d, none %d; phone's own %d, disturbed %d" % (
                 x["drive"] + "." + x["fault"], s["man"], s["missed"] or 0, s["right"], s["held"], s["wrong"], s["silent"], s["dist_right"], s["dist"], s["no_dist"], s["guide"], s["guide_bad"]))
     if tot["blinks"]: print("BLINKS: a turn went away with the map's window %d times" % tot["blinks"])
+    if tot["stale"]: print("STALE: a turn of a video that stands still was shown at %d looks" % tot["stale"])
     if tot["slant"]: print("roundabouts with the exit 12 to 25 degrees aside: %d of %d looks" % (tot["slant"], tot["looks"]))
     print("%d runs, %d manoeuvres: %d missed; shown turns right %.2f %% (%d wrong), distances right %.2f %% (mean difference to the display %.0f m), first shown after %.1f s (at most %.1f s); phone's own guidance disturbed %d of %d: %s" % (
         len(res), tot["man"], tot["missed"], tot["man_pct"], tot["wrong"], tot["dist_pct"], tot["err_mean"], tot["late_mid"] / 1000, tot["late_max"] / 1000,

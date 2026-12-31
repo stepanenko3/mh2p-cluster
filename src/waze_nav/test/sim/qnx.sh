@@ -4,6 +4,7 @@
 # RUNS: run.py's OUT folder (runs/ and drives/ of an earlier run or --build). OUT: gets DRIVE.FAULT.out for run.py
 # --raw, and .log (waze_nav's) and .serial. PARTS: tests/qemu of luka-dev/qnx65-armv7-toolchain (startup-virt,
 # libstartup.a, devc-serdebug). Docker images: qnx65-armv7-toolchain:4.9 and QEMU=waze-qemu:local (Debian with qemu-system-arm).
+# /tmp is /dev/shmem here, so --ring=/ring is found with shm_open(), as in the car.
 # The clock goes by instructions (-icount), about 5 ns each as measured with a loop, whatever else the computer does:
 # good for comparing two versions, no measure of the unit.
 # Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -43,7 +44,7 @@ for d; do
     LD_LIBRARY_PATH=/proc/boot
     PLAY_FOLDER=/d
     PLAY_WORK=/tmp
-    waze_nav --mode=show --state=/tmp/cluster_cp.state --session=/tmp/session --video=/tmp/video --log=/tmp/log --seconds=$secs &
+    waze_nav --mode=show --state=/tmp/cluster_cp.state --session=/tmp/session --video=/tmp/video --ring=/ring --log=/tmp/log --seconds=$secs &
     player /d /tmp
     slay -s TERM waze_nav
     waitfor /dev/none 1

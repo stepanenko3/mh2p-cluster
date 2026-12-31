@@ -5,13 +5,14 @@
 # pictures; no picture of a car or a phone is part of this repository.
 set -e
 cd "$(dirname "$0")"
-OUT=${OUT:-$(mktemp -d)}
+# about 3 GB of pictures: gone afterwards, unless OUT= names a folder to keep them in
+[ -n "$OUT" ] || { OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; trap 'exit 1' INT TERM; }
 PYTHON=${PYTHON:-python3}
 CC=${CC:-cc}
 F="-std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
-$CC $F $SAN test/unit.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_reader.c -o "$OUT/unit" -lpthread -lm
-$CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c source_file.c -o "$OUT/waze_nav" -lm
+$CC $F $SAN test/unit.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_video.c wn_reader.c -o "$OUT/unit" -lpthread -lm
+$CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_video.c source_file.c -o "$OUT/waze_nav" -lm
 $CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
 $CC $F $SAN test/screen.c -o "$OUT/screen"
 "$OUT/unit" & u=$!; "$OUT/screen" & s=$!; wait $u; wait $s

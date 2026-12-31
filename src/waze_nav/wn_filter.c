@@ -70,6 +70,7 @@ int wn_filter_push(wn_filter *f, const wn_reading *r, long long now) {
     else {
         f->cand.count = 1;
         f->cand.print = 0;
+        f->cand.first = now;
     }
     if (!f->cand.print || r->print != f->cand.print) f->cand.since = now;
     f->cand.print = r->print;
@@ -82,7 +83,7 @@ int wn_filter_push(wn_filter *f, const wn_reading *r, long long now) {
         if (!same) f->now.id++;
         f->now.active = 1;
         f->now.turn = r->turn; f->now.angle = r->angle; f->now.meters = r->meters;
-        f->last_ms = now; f->place = r->card;
+        f->last_ms = now; f->first_ms = f->cand.first; f->place = r->card;
         f->cand.count = 0;
         return 1;
     }
