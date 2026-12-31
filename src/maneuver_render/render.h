@@ -98,6 +98,7 @@ void render_get_camera_pose(float *x,float *y,float *rotation);
 /* Animated camera dolly plus source-pixel lens shift, additive to native travel. */
 void render_set_content_framing(float x,float y,float dolly);
 void render_reset_content_offset(void);
+void render_settle_content_framing(void);
 void render_get_content_framing(float *x,float *y,float *dolly);
 void render_build_framing_matrix(float out[16],float aspect,float dolly);
 

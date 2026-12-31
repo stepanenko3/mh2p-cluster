@@ -34,6 +34,25 @@ $(MAC_OUT)/maneuver_demo: $(DEMO_SRC) protocol.h mh2p/text.h
 	@mkdir -p $(MAC_OUT)
 	cc $(COMMON) -std=c99 $(DEMO_SRC) -o $@
 
+# ---- one turn after the other with turn_gap=0: the renderer without a window, on a Mac ----
+TAO = $(MAC_OUT)/turn_at_once
+TAO_DEFS = $(MAC_DEFS) -DPLATFORM_MH2P -Dclock_gettime=turn_test_clock -Dnanosleep=turn_test_sleep
+.PHONY: turnatoncetest
+turnatoncetest: out/flag_atlas.rgba
+	@mkdir -p $(TAO)
+	cc $(COMMON) -std=gnu99 -c mh2p/turn_at_once_test.c -o $(TAO)/turn_at_once_test.o
+	for f in main.c render.c maneuver.c route_path.c mh2p/text.c; do \
+	  d=; [ $$f = main.c ] && d=-Dmain=renderer_main; \
+	  cc $(COMMON) -std=gnu99 $(TAO_DEFS) $$d -c $$f -o $(TAO)/$$(basename $$f .c).o || exit 1; done
+	for f in $(SCENE_SRC); do \
+	  c++ $(COMMON) -std=c++11 -fno-exceptions -fno-rtti $(TAO_DEFS) -c $$f -o $(TAO)/$$(basename $$f .cpp)_scene.o || exit 1; done
+	cc $(TAO)/*.o -o $(MAC_OUT)/turn_at_once_test -framework OpenGL -lm
+	$(MAC_OUT)/turn_at_once_test $(TAO_ARGS) 2>$(TAO)/log
+
+out/flag_atlas.rgba: mh2p/make_flag.py
+	@mkdir -p out
+	python3 -I mh2p/make_flag.py $@
+
 # ---- MH2p (QNX 6.6 runs the QNX 6.5 ARMv7 binaries) ----------------------
 QCC      = arm-unknown-nto-qnx6.5.0eabi-gcc
 QCXX     = arm-unknown-nto-qnx6.5.0eabi-g++

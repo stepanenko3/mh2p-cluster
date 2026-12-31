@@ -40,6 +40,7 @@
 #include "lane_guidance.h"
 #include "lane_panel.h"
 #include "text.h"   /* mh2p-cluster: distance text */
+#include "turn_batch.h"   /* mh2p-cluster: turn_gap=0 */
 #ifdef PLATFORM_MH2P
 #include "hud_output.h"   /* mh2p-cluster: CMD_HUD_TURNS */
 #include "box_output.h"   /* mh2p-cluster: CMD_BOX_VIEW */
@@ -94,6 +95,7 @@ typedef struct {
 } cr_engine_t;
 
 static cr_engine_t g_engine;
+static turn_batch_t g_batch;    /* mh2p-cluster: turn_gap=0 */
 /* mh2p-cluster: the distance text and the window size it is laid out in. */
 static cr_text_t g_text;
 static int g_window_w = CR_DEFAULT_WIDTH;
@@ -717,6 +719,7 @@ int main(int argc, char **argv) {
         if (cr_server_peer_closed()) {
             fprintf(stderr, "engine: peer closed — clearing, staying alive for reconnect\n");
             clear_maneuver();
+            turn_batch_drop(&g_batch);
             announced_first_frame = 0;
             cr_server_clear_frame_ready();
             cr_server_clear_peer_closed();
@@ -750,11 +753,14 @@ int main(int argc, char **argv) {
         char screenshot_label[17];
 
         watch_stage(WATCH_COMMANDS);
-        while (cr_server_read_cmd(&cmd)) {
+        int got_text=0, got_lanes=0, replaces=0;
+        turn_batch_begin(&g_batch, !g_cleared);
+        while (turn_batch_read(&g_batch, &cmd, progress_now)) {
 #ifdef CR_DIAG_FRAME_LOG
             stat_cmds_received++;
 #endif
             if (cmd.cmd == CMD_LANES_BEGIN || cmd.cmd == CMD_LANES_LANE || cmd.cmd == CMD_LANES_COMMIT) {
+                got_lanes=1;
                 if (cr_lane_receive(&g_lane_decoder, &cmd, &g_lane_guidance)) {
                     g_engine.dirty=1;
                     fprintf(stderr, "lanes: event=%d showing=%d count=%d complete=%d\n",
@@ -783,6 +789,7 @@ int main(int argc, char **argv) {
             }
             case CMD_TEXT:
                 text_decode(cmd.payload, &g_text);
+                got_text = 1;
                 g_engine.dirty = 1;
                 break;
 #ifdef PLATFORM_MH2P
@@ -858,7 +865,15 @@ int main(int argc, char **argv) {
         watch_stage(WATCH_ENGINE);
         if (got_maneuver) {
             int reveal_from_clear = g_cleared;
-            if (reveal_from_clear) cr_progress_reset(&g_arrow);
+            /* mh2p-cluster, turn_gap=0: the new turn takes the old one's place in one
+             * picture, as after CLEAR but without the fade */
+            replaces = g_batch.replaces && !g_cleared;
+            if (reveal_from_clear || replaces) cr_progress_reset(&g_arrow);
+            if (replaces) {
+                /* farther away than the old one and no text yet: rather none than the old one's */
+                if (!got_text && progress_level > (int)(g_bar_target * 16.0f + .5f)) g_text.s[0] = '\0';
+                if (got_lanes) cr_lane_panel_clear(g_lane_panel);   /* no old lanes fading out under it */
+            }
             if (g_cleared) {
                 g_cleared = 0;
                 g_fade_alpha = 0.0f;
@@ -871,7 +886,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "engine: deferred perspective=%s\n",
                         g_persp_deferred_value ? "3D" : "2D");
             }
-            if (reveal_from_clear) {
+            if (reveal_from_clear || replaces) {
                 /* The hidden FOLLOW_STREET is only a deterministic backing
                  * state.  Replace it directly: the global alpha is the sole
                  * CLEAR->visible transition, with no duplicate route push. */
@@ -888,8 +903,8 @@ int main(int argc, char **argv) {
                  * fields.  Apply them here so the first real frame after CLEAR
                  * carries the requested perspective as well. */
                 engine_apply_presentation();
-                fprintf(stderr, "engine: reveal from clear icon=%d\n",
-                        pending_maneuver.icon);
+                fprintf(stderr, "engine: %s icon=%d\n",
+                        replaces ? "at once" : "reveal from clear", pending_maneuver.icon);
             } else if (pending_flags & MAN_FLAG_REFRESH) {
                 engine_refresh_maneuver(&pending_maneuver,progress_now);
             } else {
@@ -899,6 +914,7 @@ int main(int argc, char **argv) {
 
         if(got_progress) {
             engine_set_progress(progress_level,progress_state,progress_now);
+            if (got_maneuver && g_batch.replaces) g_bar_fill = g_bar_target;
             /* TCP order wins, including PROGRESS after MANEUVER in one drain.
              * Never let the maneuver's deferred snapshot rewind a newer tick. */
             g_engine.dirty=1;
@@ -949,6 +965,7 @@ int main(int argc, char **argv) {
         cr_lane_panel_framing(g_lane_panel,g_engine.current_scene,
                              g_engine.has_next?g_engine.next_scene:NULL,content_frame);
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
+        if (replaces) render_settle_content_framing();   /* mh2p-cluster: no slide to make room for lanes */
         watch_stage(WATCH_IDLE);
         if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || got_screenshot
             || cr_lane_panel_animating(g_lane_panel,progress_now)
@@ -1151,6 +1168,7 @@ int main(int argc, char **argv) {
             idle_frames = 0;
         } else {
             if (idle_frames < 10000) idle_frames++;
+            if (turn_batch_waiting(&g_batch)) idle_frames = 0;   /* mh2p-cluster: a new turn waits for its text */
             long idle_ns = (idle_frames < TARGET_FPS)     ? FRAME_TIME_NS     /* <1 s: 30 Hz */
                          : (idle_frames < TARGET_FPS * 5) ? 100L * 1000000L  /* 1–5 s: 10 Hz */
                          :                                  333L * 1000000L; /* >5 s: 3 Hz  */
