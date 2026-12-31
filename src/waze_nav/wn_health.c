@@ -5,9 +5,11 @@
  *   waze_nav-health.log          every 10 s the load of each core and the free memory; once a minute the busiest programs,
  *                                those that came and went (a crash shows as one), free space, memory of the mod's programs
  *   waze_nav-of-NAME.log         the end of the mod's own log /tmp/NAME.log, which a restart of the MMI would lose;
- *                                .idle.log from a start in which no CarPlay map ran, .old.log from the drive before
+ *                                .idle.log from a start in which no CarPlay map ran, .old.log to .old4.log from the
+ *                                drives before: waze_nav.sh renames them together with its own log and then makes
+ *                                waze_nav.turned, before which nothing is written over the last drive's
  *
- * It only reads: /proc the way pidin does, and files. No process is stopped or changed. The logs stay below 1.6 MB.
+ * It only reads: /proc the way pidin does, and files. No process is stopped or changed. The logs stay below 3.8 MB.
  *
  * Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
  */
@@ -248,26 +250,29 @@ static void memory(void) {
 static struct { long size; time_t at; } last[8];
 
 /* The mod's logs live in RAM: their ends go where a restart leaves them. */
-static void tails(const char *dir, const char *from, int driven, int *turned) {
+static void tails(const char *dir, const char *from) {
     static const char *const names[] = { "altscreen", "cluster", "cluster_daemon", "dio_cluster", "maneuver_render", "carplay_phone", "komo_hook", "turn_anim_start" };
-    char a[256], b[256], c[256];
+    char a[256], b[256];
+    static int was;
     unsigned i;
-    int fresh = driven && !*turned;
+    int driven;
+    snprintf(a, sizeof(a), "%s/waze_nav.turned", from);
+    driven = access(a, F_OK) == 0;
+    if (driven != was) memset(last, 0, sizeof(last));
+    was = driven;
     for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         struct stat st;
         snprintf(b, sizeof(b), "%s/waze_nav-of-%s%s.log", dir, names[i], driven ? "" : ".idle");
-        if (fresh) { snprintf(c, sizeof(c), "%s/waze_nav-of-%s.old.log", dir, names[i]); rename(b, c); last[i].size = 0; }
         snprintf(a, sizeof(a), "%s/%s.log", from, names[i]);
         if (stat(a, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0 || ((long)st.st_size == last[i].size && st.st_mtime == last[i].at)) continue;
         if (wn_health_tail(a, b, TAIL_MOST) == 0) { last[i].size = (long)st.st_size; last[i].at = st.st_mtime; }
     }
-    if (driven) *turned = 1;
 }
 
 int wn_health_run(const char *dir, const char *from, const char *mark, const char *session, const char *video,
                   int step, int seconds, const volatile int *stop) {
     uint64_t was[CORES], now[CORES];
-    int n = cores(), i, k = 0, driven = 0, turned = 0, have, per_minute = step > 0 && step < 60 ? 60 / step : 1;
+    int n = cores(), i, k = 0, have, per_minute = step > 0 && step < 60 ? 60 / step : 1;
     int64_t start = mono_ms(), then = start, minute = start;
     long all = ram_all(), least = -1;
     time_t wall = time(NULL);
@@ -294,7 +299,6 @@ int wn_health_run(const char *dir, const char *from, const char *mark, const cha
         if (llabs((long long)(w - wall) - (t - then) / 1000) > 5) line("the clock was set, by %lld s", (long long)(w - wall) - (t - then) / 1000);
         wall = w;
         map = access(session, F_OK) == 0 && access(video, F_OK) == 0;
-        driven |= map;
         load[0] = 0;
         if (have && idle(now, n) == 0 && t > then) {
             for (i = 0; i < n; i++) {
@@ -316,13 +320,13 @@ int wn_health_run(const char *dir, const char *from, const char *mark, const cha
                 memory();
                 if (statvfs(dir, &v) == 0) line("disk: %.0f MB free at %s", (double)v.f_bavail * (double)(v.f_frsize ? v.f_frsize : v.f_bsize) / 1048576.0, dir);
             }
-            if (k % (per_minute * 2) == 0 || k == per_minute) tails(dir, from, driven, &turned);
+            if (k % (per_minute * 2) == 0 || k == per_minute) tails(dir, from);
             open_log();             /* closed and opened: on the disk, and not over its size */
             if (!g_f) return 1;
         }
     }
     line("==== ends");
     fclose(g_f); g_f = NULL;
-    tails(dir, from, driven, &turned);
+    tails(dir, from);
     return 0;
 }

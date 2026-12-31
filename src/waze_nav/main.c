@@ -263,7 +263,7 @@ int main(int argc, char **argv) {
                     CHAT("icon not known:\n%s", art);
                 }
                 shots.lost = filter.now.active && rd.status != WN_OK && !blank;
-                if (shots_dir && (trial || !show) && (!blank || shots.count < 20) && wn_shots_due(&shots, &rd, t)) {
+                if (shots_dir && (trial || !show) && (!blank || shots.kept < 20) && wn_shots_due(&shots, &rd, t)) {
                     wn_source_fill(source, 0, 0, im.w, im.h, 1);
                     wn_shots_look(&shots, &im, &rd, t, g_log);
                 }

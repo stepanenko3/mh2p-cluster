@@ -20,7 +20,8 @@ waze_collect() {
     logs="${MEDIA_PATH:-${MOD_PATH%/Mods/*}}/Logs"
     n=0; left=0
     if [[ "$1" == all ]]; then
-        set -- "$WAZE_KEEP"/waze_nav*.log "$WAZE_KEEP"/waze_nav.log.old "$WAZE_KEEP"/waze_nav.log.new "$WAZE_KEEP"/waze_nav-of-*.log.new "$WAZE_KEEP"/waze_nav_picture.pgm "$WAZE_KEEP"/waze_shots/*.wns
+        rm -f "$WAZE_KEEP"/waze_nav.turn[0123]
+        set -- "$WAZE_KEEP"/waze_nav*.log "$WAZE_KEEP"/waze_nav.log.old "$WAZE_KEEP"/waze_nav.log.old[234] "$WAZE_KEEP"/waze_nav.log.new "$WAZE_KEEP"/waze_nav-of-*.log.new "$WAZE_KEEP"/waze_nav_picture.pgm "$WAZE_KEEP"/waze_shots/*.wns
     else
         set -- "$WAZE_KEEP"/waze_shots/*.wns
     fi

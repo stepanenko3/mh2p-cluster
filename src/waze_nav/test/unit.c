@@ -330,16 +330,30 @@ static void shot_tests(void) {
       z.losses = WN_SHOTS_LOST; OK(!wn_shots_due(&z, &r, 11000), "enough of those"); }
     wn_shots_look(&s, &im, &r, 13400, log); OK(s.count == 3, "but not lost");
     wn_shots_look(&s, &im, &r, 33500, log); OK(s.count == 4, "now and then");
-    wn_shots_open(&s, dir); OK(s.count == 4 && s.bytes > 0, "counted at the next start: %d", s.count);
+    wn_shots_open(&s, dir); OK(s.kept == 4 && !s.count && s.start == 2 && s.bytes > 0, "counted at the next start: %d", s.kept);
     for (i = 0; i < 50; i++) wn_shots_other(&s, &im, 1, log);
-    OK(s.others == WN_SHOTS_OTHERS && s.count == 4, "other displays %d", s.others);
-    wn_shots_open(&s, dir); OK(s.count == 4 && s.others == WN_SHOTS_OTHERS, "both counted");
+    OK(s.others == WN_SHOTS_OTHERS && s.kept == 4, "other displays %d", s.others);
+    wn_shots_open(&s, dir); OK(s.kept == 4 && s.others == WN_SHOTS_OTHERS, "both counted");
     for (i = 0; i < 1000; i++) { r.turn = i % 2 ? WN_LEFT : WN_RIGHT; wn_shots_look(&s, &im, &r, 100000 + i * 20000LL, log); }
-    OK(s.count == WN_SHOTS_MAX, "no more than %d: %d", WN_SHOTS_MAX, s.count);
+    OK(s.kept == WN_SHOTS_MAX && s.count == WN_SHOTS_MAX - 4, "a long drive may have all but the short one's, %d: %d of %d", WN_SHOTS_MAX, s.count, s.kept);
+    for (k = 0; k < 4; k++) {               /* and four more: each gets its share, the clock at 1970 every time */
+        wn_shots_open(&s, dir);
+        for (i = 0; i < 1000; i++) { r.turn = i % 2 ? WN_LEFT : WN_RIGHT; wn_shots_look(&s, &im, &r, 100000 + i * 20000LL, log); }
+        OK(s.kept == WN_SHOTS_MAX && s.count >= WN_SHOTS_MAX / (int)(k + 2) - 2, "drive %u: %d of %d", k + 2, s.count, s.kept);
+    }
+    { DIR *d = opendir(dir); struct dirent *e; int of[16] = { 0 };
+      while (d && (e = readdir(d))) if (e->d_name[0] == 'p') of[atoi(strrchr(e->d_name, '_') + 2) & 15]++;
+      if (d) closedir(d);
+      for (i = 2, x = 0; i <= 6; i++) x += of[i] >= WN_SHOTS_MAX / 5 - 1;
+      OK(x == 5, "five drives, a fifth each: %d %d %d %d %d", of[2], of[3], of[4], of[5], of[6]); }
+    snprintf(p, sizeof(p), "%s/p9000_19700101_000000.wns", dir); { FILE *f = fopen(p, "w"); for (i = 0; i < 3000000; i++) fputc(1, f); fclose(f); }
+    wn_shots_open(&s, dir); OK(s.start == 7 && s.no == 9000, "an old name counts as the oldest start: %d, %d", s.start, s.no); unlink(p);
+    wn_shots_open(&s, dir); s.bytes = WN_SHOTS_BYTES; i = s.kept; r.turn = WN_UTURN_LEFT; wn_shots_look(&s, &im, &r, 1000, log);
+    OK(s.count == 0 && s.stopped && s.bytes <= WN_SHOTS_BYTES, "no room to be had: no picture");
     { DIR *d = opendir(dir); struct dirent *e; int files = 0;
       while (d && (e = readdir(d))) if (e->d_name[0] == 'p' || e->d_name[0] == 'd') { snprintf(p, sizeof(p), "%s/%s", dir, e->d_name); if (!stat(p, &st) && st.st_size) files++; unlink(p); }
       if (d) closedir(d);
-      OK(files == WN_SHOTS_MAX + WN_SHOTS_OTHERS, "%d files", files); }
+      OK(files <= WN_SHOTS_MAX + WN_SHOTS_OTHERS, "%d files", files); }
     rmdir(dir);
     free(px); fclose(log);
 }
@@ -385,7 +399,7 @@ static void video_tests(void) {
 
 /* The record of the unit: the ends of logs, where they go, and that it stops with its marker. */
 static void health_tests(void) {
-    char d[256], a[300], b[300], text[400] = "";
+    char d[256], t[300], a[300], b[300], text[400] = "";
     struct stat st;
     volatile int stop = 0;
     FILE *f;
@@ -398,11 +412,13 @@ static void health_tests(void) {
     f = fopen(b, "r"); OK(fgets(text, sizeof(text), f) && !strncmp(text, "line 9", 6), "from a whole line: %s", text); fclose(f);
     OK(wn_health_tail(a, b, 1000000) == 0 && stat(b, &st) == 0 && st.st_size == 8890, "all of a short one: %ld", (long)st.st_size);
     unlink(b);
+    snprintf(t, sizeof(t), "%s/waze_nav.turned", d);
+    OK(wn_health_run(d, d, NULL, a, a, 1, 1, &stop) == 0, "runs");
+    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.log", d); OK(stat(b, &st) != 0, "nothing over the last drive's before its logs have moved");
+    fclose(fopen(t, "w"));
     OK(wn_health_run(d, d, NULL, a, a, 1, 2, &stop) == 0, "runs");
     snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.log", d); OK(stat(b, &st) == 0 && st.st_size == 8890, "the mod's log is kept"); 
-    OK(wn_health_run(d, d, NULL, a, a, 1, 1, &stop) == 0, "runs again");
-    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.old.log", d); OK(stat(b, &st) == 0, "and the one before"); unlink(b);
-    snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.log", d); unlink(b);
+    unlink(b); unlink(t);
     OK(wn_health_run(d, d, "/nowhere/marker", "/nowhere/a", a, 1, 0, &stop) == 0, "ends with its marker");
     snprintf(b, sizeof(b), "%s/waze_nav-of-cluster.idle.log", d); OK(stat(b, &st) == 0, "a start without a map apart"); unlink(b);
     snprintf(b, sizeof(b), "%s/waze_nav-health.log", d);

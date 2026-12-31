@@ -16,6 +16,8 @@ $CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_v
 $CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
 $CC $F $SAN test/screen.c -o "$OUT/screen"
 "$OUT/unit" & u=$!; "$OUT/screen" & s=$!; wait $u; wait $s
+# the shell script needs a Korn shell; the unit has one
+for k in mksh ksh; do command -v $k > /dev/null && { sh test/logs.sh $k; break; }; done
 [ -n "$1" ] || { echo "no font named: the reader is not tested"; exit 0; }
 N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }

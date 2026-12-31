@@ -40,13 +40,14 @@ Waze can change its card at any time; then nothing is shown until the reader kno
 
 `waze_turns=probe` and `log` show nothing, `trial` shows the turn. All three write `waze_nav.log` and keep pictures of the cockpit's display, as the
 reader saw them: with every new turn or card, and now and then. At most 160 of them and 50 MB, and never when the volume
-gets full (`wn_shot.h`). `probe` adds the displays and windows of the unit, the time a read takes and a picture of each
+gets full; a new start takes its share from the one that has the most (`wn_shot.h`). The unit keeps the logs of the last
+five starts with a CarPlay map, `waze_nav.log` and `waze_nav.log.old` to `.old4`. `probe` adds the displays and windows of the unit, the time a read takes and a picture of each
 other display every two minutes. The pictures show where the car is.
 
 Both also run `waze_nav --mode=health`, a process of its own (`wn_health.c`). It only reads: `waze_nav-health.log` has the
 load of each core and the free memory every 10 s, the busiest programs and those that came and went every minute, the
 memory of the mod's own programs and the free space every 5 minutes. `waze_nav-of-NAME.log` is the end of the mod's own
-`/tmp/NAME.log`, which a restart of the MMI would lose. With `waze_turns=1` none of this runs.
+`/tmp/NAME.log`, which a restart of the MMI would lose, with `.old` to `.old4` for the starts before. With `waze_turns=1` none of this runs.
 
 The next ModKit run moves the pictures to `Logs/waze_shots/` on the card (`collect.sh`). After a `probe` that saw a CarPlay
 map it brings the logs as well and takes the program off the unit; one more run would install it again.
