@@ -271,6 +271,10 @@ restore_wrapped_binary() {
     note "restore $dst_active from=$dst_real"
 }
 
+# The mod's own files go also when the card takes no copy (full, or write
+# protected): until beta 8 such a file stayed on the unit, still loaded, and
+# the run ended with "Done.". What cannot be removed is collected for the end.
+NOT_REMOVED=""
 backup_and_remove() {
     f="$1"
     if [[ ! -f "$f" ]]; then
@@ -278,8 +282,17 @@ backup_and_remove() {
         return 0
     fi
     bk="$BACKUP_DIR/${f##*/}.removed.$(ts)"
-    cp -p "$f" "$bk" || { print -u2 "ERROR: backup failed: $f"; return 2; }
-    rm -f "$f"
+    if ! cp -p "$f" "$bk" 2>/dev/null; then
+        rm -f "$bk" 2>/dev/null
+        print -u2 "WARN: no copy of $f on the card (is it full or write protected?); removed without one"
+        bk=none
+    fi
+    rm -f "$f" 2>/dev/null
+    if [[ -f "$f" ]]; then
+        print -u2 "ERROR: could not remove $f"
+        NOT_REMOVED="$NOT_REMOVED $f"
+        return 2
+    fi
     print "remove:            $f -> $bk"
     note "remove $f backup=$bk"
 }
@@ -330,6 +343,8 @@ backup_and_remove "$CLUSTER_DIR/altscreen_pf.sh"
 # Turn animation (turn_animation): the marker first, so turn_anim.sh does not
 # start the renderer again, then the renderer and its files.
 [[ -f "$CLUSTER_DIR/turn_anim" ]] && rm -f "$CLUSTER_DIR/turn_anim" && print "remove:            $CLUSTER_DIR/turn_anim" && note "remove $CLUSTER_DIR/turn_anim"
+[[ -f "$CLUSTER_DIR/turn_anim_hudaudi" ]] && rm -f "$CLUSTER_DIR/turn_anim_hudaudi" && print "remove:            $CLUSTER_DIR/turn_anim_hudaudi" && note "remove $CLUSTER_DIR/turn_anim_hudaudi"
+[[ -f "$CLUSTER_DIR/turn_anim_hudnum" ]] && rm -f "$CLUSTER_DIR/turn_anim_hudnum" && print "remove:            $CLUSTER_DIR/turn_anim_hudnum" && note "remove $CLUSTER_DIR/turn_anim_hudnum"
 slay -f maneuver_render 2>/dev/null
 [[ -f "$CLUSTER_DIR/maneuver_render" ]] && backup_and_remove "$CLUSTER_DIR/maneuver_render"
 [[ -f "$CLUSTER_DIR/flag_atlas.rgba" ]] && backup_and_remove "$CLUSTER_DIR/flag_atlas.rgba"
@@ -372,7 +387,8 @@ done
 # stale or edited manifest cannot make this remove stock files.
 if [[ -f "$MANIFEST" ]]; then
     typeset addf
-    awk '$2 == "add" && !seen[$3]++ { print $3 }' "$MANIFEST" 2>/dev/null | while read -r addf; do
+    # for, not "| while read": the loop has to run in this shell to keep NOT_REMOVED
+    for addf in $(awk '$2 == "add" && !seen[$3]++ { print $3 }' "$MANIFEST" 2>/dev/null); do
         case "$addf" in
             "$CLUSTER_DIR"/*|"$JAR_DIR"/ClusterIntegration_*)
                 [[ -f "$addf" ]] && backup_and_remove "$addf"
@@ -387,7 +403,7 @@ fi
 
 sync
 print ""
-if [[ -n "$NOT_RESTORED" || $NAV_LEFT -eq 1 ]]; then
+if [[ -n "$NOT_RESTORED$NOT_REMOVED" || $NAV_LEFT -eq 1 ]]; then
     if [[ -n "$NOT_RESTORED" ]]; then
         print -u2 "ERROR: uninstall incomplete, not restored:$NOT_RESTORED (the ERROR lines above say why)."
         print -u2 "       Where $APPS_DIR/NAME is still the mod's wrapper with NAME.real next to it, it keeps starting the unit's program, now without"
@@ -396,6 +412,9 @@ if [[ -n "$NOT_RESTORED" || $NAV_LEFT -eq 1 ]]; then
     fi
     if [[ $NAV_LEFT -eq 1 ]]; then
         print -u2 "ERROR: uninstall incomplete, the navigation hook is still on the unit (the nav box line above says why)."
+    fi
+    if [[ -n "$NOT_REMOVED" ]]; then
+        print -u2 "ERROR: uninstall incomplete, still on the unit:$NOT_REMOVED (run the card again)."
     fi
     print "Done, with errors."
     exit 5

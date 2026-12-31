@@ -499,6 +499,35 @@ printf 'turn_box=0\nhud_navigation=0\n' > "$SF"; out=$(run)
 [[ ! -f $TA && ! -f $AC/maneuver_render && ! -f $AC/komo_rename ]] && echo "$out" | grep -q 'turn animation:    OFF (on by default with turn_box or hud_navigation' && res "S box and head-up display off: no turn animation by default" PASS || { res "S turn animation without box and head-up display" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|window names'; }
 printf 'turn_box=0\nhud_navigation=1\n' > "$SF"; out=$(run)
 [[ "$(cat $TA 2>/dev/null)" == 300 && -x $AC/maneuver_render ]] && res "S head-up display alone: the turn animation is on by default" PASS || { res "S turn animation with the head-up display alone" FAIL; ls $AC; echo "$out" | grep 'turn animation'; }
+# hud_audi_arrow: Audi's arrow on the head-up display, the animation in the box, off by default
+HA=$AC/turn_anim_hudaudi
+rm -f "$SF"; out=$(run)
+[[ ! -e $HA ]] && ! echo "$out" | grep -q 'hud arrow:' && res "S hud_audi_arrow not set: the animation, no marker, no word" PASS || { res "S hud_audi_arrow default" FAIL; echo "$out" | grep 'hud arrow'; }
+printf 'hud_audi_arrow=1\nhud_distance=1\n' > "$SF"; out=$(run)
+[[ -f $HA && -f $TA && -f $AC/maneuver_render && ! -f $AC/turn_anim_nohud ]] && echo "$out" | grep -q "hud arrow:         Audi's own (hud_audi_arrow=1" && echo "$out" | grep -q 'hud distance:      not seen while hud_audi_arrow=1' && res "S hud_audi_arrow=1: marker set, the renderer stays" PASS || { res "S hud_audi_arrow=1" FAIL; ls $AC; echo "$out" | grep 'hud '; }
+printf 'hud_audi_arrow=0\n' > "$SF"; out=$(run)
+[[ ! -e $HA && -f $TA ]] && echo "$out" | grep -q "hud arrow:         removed $HA" && res "S hud_audi_arrow=0: back to the animation" PASS || { res "S hud_audi_arrow=0" FAIL; echo "$out" | grep 'hud arrow'; }
+printf 'hud_audi_arrow=1\n' > "$SF"; out=$(run)
+printf 'hud_audi_arrow=1\nturn_animation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HA && ! -f $TA ]] && echo "$out" | grep -q 'hud arrow:         hud_audi_arrow=1 has nothing to do' && res "S hud_audi_arrow=1 without the animation: nothing to do, marker out" PASS || { res "S hud_audi_arrow without animation" FAIL; echo "$out" | grep 'hud arrow'; }
+# hud_distance: the number instead of the bar on the head-up display, off by default
+HN=$AC/turn_anim_hudnum
+rm -f "$SF"; out=$(run)
+[[ ! -e $HN ]] && ! echo "$out" | grep -q 'hud distance:' && res "S hud_distance not set: the bar, no marker, no word" PASS || { res "S hud_distance default" FAIL; echo "$out" | grep 'hud distance'; }
+printf 'hud_distance=1\n' > "$SF"; out=$(run)
+[[ -f $HN && -f $TA ]] && echo "$out" | grep -q 'hud distance:      number (hud_distance=1' && res "S hud_distance=1: marker set" PASS || { res "S hud_distance=1" FAIL; ls $AC; echo "$out" | grep 'hud distance'; }
+out=$(run)
+[[ -f $HN ]] && echo "$out" | grep -q 'hud distance:      number' && res "S hud_distance=1 on the next run: stays" PASS || res "S hud_distance=1 again" FAIL
+printf 'hud_distance=0\n' > "$SF"; out=$(run)
+[[ ! -e $HN && -f $TA ]] && echo "$out" | grep -q "hud distance:      removed $HN" && echo "$out" | grep -q 'hud distance:      bar (hud_distance=0' && res "S hud_distance=0: back to the bar, the animation stays" PASS || { res "S hud_distance=0" FAIL; echo "$out" | grep 'hud distance'; }
+printf 'hud_distance=2\n' > "$SF"; out=$(run)
+[[ ! -e $HN ]] && echo "$out" | grep -q 'WARN line ignored (no known key=value): hud_distance=2' && res "S hud_distance=2: refused" PASS || res "S hud_distance=2" FAIL
+printf 'hud_distance=1\n' > "$SF"; out=$(run)
+printf 'hud_distance=1\nhud_navigation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HN && -f $TA ]] && echo "$out" | grep -q 'hud distance:      ignored (hud_distance needs' && res "S hud_distance=1 without the head-up display: ignored, marker out" PASS || { res "S hud_distance without head-up display" FAIL; echo "$out" | grep 'hud distance'; }
+printf 'hud_distance=1\nturn_animation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HN && ! -f $TA ]] && echo "$out" | grep -q 'hud distance:      ignored (hud_distance needs' && res "S hud_distance=1 without the animation: ignored" PASS || { res "S hud_distance without animation" FAIL; echo "$out" | grep 'hud distance'; }
+rm -f "$SF"; out=$(run)
 printf 'turn_animation=0\n' > "$SF"; out=$(run)
 [[ ! -f $TA && ! -f $AC/maneuver_render && ! -f $AC/turn_anim.sh && ! -f $AC/flag_atlas.rgba ]] && ls "$MOD_PATH"/Backup/maneuver_render.backup.* >/dev/null 2>&1 && res "S turn_animation=0: switch and files out, the renderer kept in Backup/" PASS || { res "S turn_animation=0" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|remove animation'; }
 # Waze's turn (waze_turns): off by default, one marker with the mode, all of it out again
@@ -656,6 +685,23 @@ out=$(frunf uninstall.sh); rc=$?
 [[ $rc == 5 && "$(cat $AP/gal.real)" == GALBIN ]] && cmp -s $AP/gal "$MOD_PATH/gal" && echo "$out" | grep -q 'ERROR: mv gal.real -> gal failed; the wrapper stays' && echo "$out" | grep -q 'ERROR: uninstall incomplete, not restored: gal ' && [[ "$(lastline "$out")" == "Done, with errors." ]] && ! echo "$out" | grep -q '^Done\.$' && res "T uninstall, rename fails: wrapper and gal.real stay, named at the end, no bare Done., exit 5" PASS || { res "T uninstall, rename fails" "FAIL (rc=$rc)"; ls -l $AP; echo "$out" | grep -E 'ERROR|Done'; }
 out=$("$M" "$MOD_PATH/uninstall.sh" 2>&1); rc=$?
 [[ $rc == 0 && "$(cat $AP/gal)" == GALBIN && ! -e $AP/gal.real && "$(lastline "$out")" == "Done." ]] && res "T the next uninstall finishes: exit 0 and Done." PASS || res "T next uninstall (rc=$rc)" FAIL
+# the mod's other files: a copy that fails or comes out short leaves the file that was there, and the end of the log names it
+setup MH2p_ER_AUG35_P2873 none none ""; BK="$MOD_PATH/Backup"; AC=$AP/cluster; NJ=/mnt/app/eso/hmi/lsd/jars/ClusterIntegration_Navigation.jar; run >/dev/null
+gcfg() { awk -F: '$1 ~ /"'"$1"'"/ { gsub(/[ ,]/, "", $2); print $2; exit }' $AC/cluster_config.json; }
+[[ "$(gcfg enableFileHashing)" == false && "$(gcfg logFileSize)" == 5 ]] && res "T audi default: one cluster.log of 5 MB, no hashed copy" PASS || { res "T audi default: logs" FAIL; grep -E 'Hashing|logFileSize' $AC/cluster_config.json; }
+cp $AC/gal_cluster.so "$SCR/old.so"; cp $NJ "$SCR/old.jar"; printf 'a newer build of the hook\n' > "$MOD_PATH/gal_cluster.so"; printf 'a newer jar\n' > "$MOD_PATH/aa_only/ClusterIntegration_Navigation.jar"
+SHORT='for a in "$@"; do s="$d"; d="$a"; done; case "$d" in */gal_cluster.so|*/gal_cluster.so.new|*/jars/ClusterIntegration_Navigation.jar|*/jars/ClusterIntegration_Navigation.jar.new) /usr/bin/head -c 5 "$s" > "$d"; exit 0 ;; esac; exec "$REAL" "$@"'
+faultdir; faultcmd cp "$SHORT"; out=$(frunf install.sh); rc=$?
+[[ $rc == 5 ]] && cmp -s $AC/gal_cluster.so "$SCR/old.so" && cmp -s $NJ "$SCR/old.jar" && ! ls $AC/*.new /mnt/app/eso/hmi/lsd/jars/*.new >/dev/null 2>&1 && echo "$out" | grep -q "ERROR: install incomplete, not installed: ClusterIntegration_Navigation.jar gal_cluster.so " && [[ "$(lastline "$out")" == "Done, with errors." ]] && res "T install, copies come out short: hook and jar stay as they were, named at the end, exit 5" PASS || { res "T install, short copies" "FAIL (rc=$rc)"; ls -l $AC/gal_cluster.so* $NJ*; echo "$out" | grep -E 'ERROR|Done'; }
+faultdir; faultcmd cp 'for a in "$@"; do d="$a"; done; case "$d" in */Backup/gal_cluster.so.backup.*) exit 1 ;; esac; exec "$REAL" "$@"'; out=$(frunf install.sh); rc=$?
+[[ $rc == 5 ]] && cmp -s $AC/gal_cluster.so "$SCR/old.so" && cmp -s $NJ "$MOD_PATH/aa_only/ClusterIntegration_Navigation.jar" && echo "$out" | grep -q "ERROR: install incomplete, not installed: gal_cluster.so " && res "T install, the card takes no backup: the file stays, named at the end, exit 5" PASS || { res "T install, no backup" "FAIL (rc=$rc)"; echo "$out" | grep -E 'ERROR|Done'; }
+out=$(run); rc=$?; [[ $rc == 0 && "$(lastline "$out")" == "Done." ]] && cmp -s $AC/gal_cluster.so "$MOD_PATH/gal_cluster.so" && res "T the next run installs them, ends with Done." PASS || res "T next run installs the files (rc=$rc)" FAIL
+# uninstall with a card that takes nothing: the mod's own files go all the same
+faultdir; faultcmd cp 'for a in "$@"; do d="$a"; done; case "$d" in */Backup/*) exit 1 ;; esac; exec "$REAL" "$@"'; out=$(frunf uninstall.sh); rc=$?
+[[ $rc == 0 && ! -e $AC && ! -e $NJ && "$(cat $AP/gal)" == GALBIN ]] && echo "$out" | grep -q "WARN: no copy of $NJ on the card" && [[ "$(lastline "$out")" == "Done." ]] && res "T uninstall, the card is full: the mod's files go without a copy" PASS || { res "T uninstall, full card" "FAIL (rc=$rc)"; ls $AC $NJ; echo "$out" | tail -4; }
+run >/dev/null; faultdir; faultcmd rm 'for a in "$@"; do d="$a"; done; [[ "$d" == */ClusterIntegration_Navigation.jar ]] && exit 1; exec "$REAL" "$@"'; out=$(frunf uninstall.sh); rc=$?
+[[ $rc == 5 && -e $NJ && ! -e $AC ]] && echo "$out" | grep -q "ERROR: uninstall incomplete, still on the unit: $NJ " && [[ "$(lastline "$out")" == "Done, with errors." ]] && res "T uninstall, a file that cannot be removed is named at the end, exit 5" PASS || { res "T uninstall, file stays" "FAIL (rc=$rc)"; echo "$out" | tail -4; }
+rm -f "$SCR/old.so" "$SCR/old.jar"
 # an install that was cut short after the copy: gal.real is there, gal is still the same program
 setup MH2p_ER_AUG35_P2873 none none ""; BK="$MOD_PATH/Backup"; cp -p $AP/gal $AP/gal.real; out=$(run); rc=$?
 [[ $rc == 0 && "$(head -1 $AP/gal)" == '#!/bin/ksh' && "$(cat $AP/gal.real)" == GALBIN ]] && echo "$out" | grep -q "resume install:    $AP/gal.real is the unit's program already" && res "T resume: gal.real next to the same program, the wrapper goes in" PASS || { res "T resume" "FAIL (rc=$rc)"; echo "$out" | grep -E 'resume|wrapper|ERROR'; }
@@ -724,9 +770,9 @@ printf '#!/bin/sh\necho "daemon-stub $*"\nsleep 20\n' > "$MOD_PATH/aa_only/clust
 printf '#!/bin/sh\nexit 0\n' > /mnt/app/eso/bin/apps/gal.real; chmod 755 /mnt/app/eso/bin/apps/gal.real /mnt/app/eso/bin/apps/cluster/cluster
 pkill -f '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon' 2>/dev/null; rm -f /tmp/gal_preload.log
 PATH="$SCR/stubs:$PATH" mksh /mnt/app/eso/bin/apps/gal >/dev/null 2>&1; sleep 1
-grep -q 'cluster daemon: not running, started by the gal wrapper' /tmp/gal_preload.log && pgrep -f 'cluster daemon verbose=2' >/dev/null && res "O wrapper starts a missing daemon" PASS || { res "O wrapper starts a missing daemon" FAIL; cat /tmp/gal_preload.log; }
+grep -q 'cluster daemon: not running, started by the gal wrapper' /tmp/gal_preload.log && pgrep -f '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon' >/dev/null && res "O wrapper starts a missing daemon" PASS || { res "O wrapper starts a missing daemon" FAIL; cat /tmp/gal_preload.log; }
 PATH="$SCR/stubs:$PATH" mksh /mnt/app/eso/bin/apps/gal >/dev/null 2>&1; sleep 1
-[[ $(grep -c 'started by the gal wrapper' /tmp/gal_preload.log) -eq 1 && $(pgrep -fc 'cluster daemon verbose=2') -le 2 ]] && res "O running daemon not started twice" PASS || { res "O daemon not started twice" FAIL; grep -c 'started by' /tmp/gal_preload.log; pgrep -fa 'cluster daemon'; }
+[[ $(grep -c 'started by the gal wrapper' /tmp/gal_preload.log) -eq 1 && $(pgrep -fc '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon') -eq 1 ]] && res "O running daemon not started twice" PASS || { res "O daemon not started twice" FAIL; grep -c 'started by' /tmp/gal_preload.log; pgrep -fa 'cluster daemon'; }
 pkill -f '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon' 2>/dev/null; pkill -f '^sleep 20$' 2>/dev/null
 rm -rf /mnt/app /fs /ifs "$SCR/jarsrc" /tmp/gal_preload.log
 echo "=== T: Android Auto in gal (aa_nav.so: view insets, arrival trial)"

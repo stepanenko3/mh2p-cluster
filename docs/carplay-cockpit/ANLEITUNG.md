@@ -245,6 +245,8 @@ aus.
 |---|---|
 | `turn_animation=0` | Keine Animation, Kasten und Pfeil wie vorher. |
 | `turn_animation=500` | Ab mindestens 500 m vor der Abbiegung (jede Zahl von 20 bis 5000; ohne Zeile 300). |
+| `hud_distance=1` | Im Head-up-Display die Entfernung als Zahl („200 m“) statt des Balkens. `0` ist wieder der Balken. |
+| `hud_audi_arrow=1` | Im Head-up-Display Audis eigener Pfeil statt des animierten. Der Kasten behält die Animation. `0` ist wieder die Animation. |
 
 Neu in Beta 8: Bei höherem Tempo kommt die Animation früher, etwa 22 s vor der Abbiegung (610 m
 bei 100 km/h, höchstens 1500 m), vor Ausfahrten und Gabelungen ab 96 km/h schon ab 2,1 km.

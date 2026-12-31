@@ -35,4 +35,12 @@ void hud_compose_blank(unsigned char *dst, int stride);
 void hud_compose_picture(unsigned char *dst, int stride,
                          const unsigned char *rgba, int w, int h);
 
+/* The same picture without its bar and a little smaller, and the distance as
+ * a number instead (hud_distance=1): text ("200 m", "1.2 km") in the bottom
+ * right corner, which every turn leaves free, or in the top right one
+ * (at_top) while the lane row takes the bottom. No text: the picture alone. */
+void hud_compose_number(unsigned char *dst, int stride,
+                        const unsigned char *rgba, int w, int h,
+                        const char *text, int at_top, float alpha);
+
 #endif

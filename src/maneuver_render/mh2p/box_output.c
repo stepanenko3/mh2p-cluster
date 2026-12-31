@@ -52,6 +52,7 @@
 #include "box_output.h"
 #include "hud_output.h"
 #include "log_stamp.h"
+#include "mirror_gate.h"
 
 static screen_window_t g_win = NULL;
 static int g_as = 0;                /* the Asian firmware's box (box_layout_as) */
@@ -94,8 +95,10 @@ static int g_had_audi = 0;
  * manager takes no window with such a name for the box, so ours is the only one. Renaming it from here was
  * tried and does not work: a window manager context's call returns 0 and the name stays (A6, 2026-12-03). */
 static char g_alias[20];
+static int g_alone = 0;             /* Audi's window has that name: nothing can take the box from ours */
 static int g_retake = 0;
 static double g_last_mirror = 0.0;
+static mirror_gate_t g_gate;        /* what of Audi's our window holds a copy of */
 /* Self-check: is the box on the cockpit's picture ours? (display 2, the
  * picture sent to the cockpit; the display manager copies the box's
  * annotation row to x 1000, y 720 there, stage 2b.) */
@@ -238,6 +241,7 @@ static void dump_buffer(const char *who, int style, const unsigned char *buf, in
 
 /* ---- our window ---- */
 static void fill_picture(unsigned char *bp, int stride, const void *arg);
+static void fill_mirror(unsigned char *bp, int stride, const void *arg);
 static int post(void (*fill)(unsigned char *, int, const void *), const void *arg) {
     screen_buffer_t bufs[2] = { NULL, NULL };
     unsigned char *bp = NULL;
@@ -253,6 +257,7 @@ static int post(void (*fill)(unsigned char *, int, const void *), const void *ar
             fprintf(stderr, "box: no window buffer errno=%d (%u)\n", errno, failures);
         return -1;
     }
+    if (fill != fill_mirror) g_gate.have = 0;
     fill(bp, stride, arg);
     if (g_dump_ours && fill == fill_picture) {
         g_dump_ours = 0;
@@ -380,9 +385,10 @@ static void check_window(screen_window_t w) {
     if (strcmp(wid, g_id) != 0 && strcmp(wid, g_alias) != 0) return;
     screen_get_window_property_iv(w, SCREEN_PROPERTY_OWNER_PID, &pid);
     if (pid == (int)getpid()) return;
-    if (strcmp(wid, g_alias) == 0)
-        fprintf(stderr, "box: Audi's window has the name \"%s\" (the navigation hook renamed it): ours is the only \"%s\"\n",
-                g_alias, g_id);
+    g_alone = strcmp(wid, g_alias) == 0;
+    if (g_alone)
+        fprintf(stderr, "box: Audi's window has the name \"%s\" (the navigation hook renamed it): ours is the only \"%s\","
+                " no self-check\n", g_alias, g_id);
     take_audi(w, pid);
 }
 
@@ -549,7 +555,10 @@ static void scan_existing(void) {
 
 void box_output_poll(void) {
     int guard = 0;
-    if (g_showing && !g_as) self_check();     /* AS: display 2 reads nothing usable */
+    /* AS: display 2 reads nothing usable. Audi's window renamed: ours is the only one, a look could change nothing,
+     * and it reads all of display 2 and searches it, half a second in which the turn stands still (Q8, P2873,
+     * 2026-12-30: 204 looks in a drive, none found our annotation there). */
+    if (g_showing && !g_as && !g_alone) self_check();
     if (g_retake && g_win && (!g_wm || !g_ev)) retake();
     if (!g_wm || !g_ev) return;
     scan_existing();
@@ -909,6 +918,21 @@ static void note_audi_bounds(int style) {
     }
 }
 
+static unsigned char g_bounded[BOX_ANNOT_HEAD];     /* the annotation of the picture the bounds were looked for in */
+
+/* What tells Audi's pictures apart: the annotation row, which counts them (seen on a Q8, P2873: byte 3 goes up by
+ * one with each); without one of the European firmware the picture itself. */
+static uint32_t audi_key(void) {
+    unsigned char a[24];
+    int k, px = g_psize[0] < g_bufw ? g_psize[0] : g_bufw, rows = g_psize[1] < BOX_H ? g_psize[1] : BOX_H;
+    if (!g_as && rows > BOX_ANNOT_ROW && px >= BOX_ANNOT_HEAD / 3) {
+        for (k = 0; k < 24; k++) a[k] = g_pp[(size_t)BOX_ANNOT_ROW * g_pstride + (size_t)(k / 3) * 4 + (2 - k % 3)];
+        if (box_style_of_annotation(a))
+            return mirror_key(g_pp, g_pstride, BOX_ANNOT_HEAD / 3, BOX_ANNOT_ROW, BOX_ANNOT_ROW + 1, 1);
+    }
+    return mirror_key(g_pp, g_pstride, px, 0, rows, MIRROR_ROW_STEP);
+}
+
 /* Audi's window just read: its annotation row (logged when it changes, the
  * first 60 bytes beside ours of the same style), the style it names, where
  * Audi's picture is. */
@@ -977,7 +1001,11 @@ static void note_audi(void) {
             fprintf(stderr, " ..): ours stays, the mirror gets ours (%d)\n", g_other_annot_lines);
         }
     }
-    note_audi_bounds(style);
+    /* the same picture as last time (its frames are counted in bytes 3 and 4): its bounds are known */
+    if (g_as || memcmp(a, g_bounded, sizeof(g_bounded)) != 0) {
+        memcpy(g_bounded, a, sizeof(g_bounded));
+        note_audi_bounds(style);
+    }
     set_style(style);
 }
 
@@ -1063,8 +1091,10 @@ void box_output_mirror(void) {
     g_last_mirror = t;
     if (g_audi && g_pp) {
         if (screen_read_window(g_audi, g_pbuf, 0, NULL, 0) == 0) {
-            note_audi();
-            post(fill_mirror, NULL);
+            if (mirror_due(&g_gate, audi_key(), t)) {
+                note_audi();
+                if (post(fill_mirror, NULL) != 0) g_gate.have = 0;
+            }
             g_blank_posted = 0;
             return;
         }

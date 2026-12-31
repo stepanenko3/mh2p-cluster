@@ -24,6 +24,8 @@
 /* ctx: the application context our window is made in. CR_HUD=0 turns all of
  * this off; CR_HUD=2 makes our window on a car without Audi's too (a test of
  * making, filling and posting it: nothing shows it there). */
+/* CR_HUD_AUDI=1 (hud_audi_arrow=1 in settings.txt): Audi's picture stays there
+ * during a turn too. CMD_HUD_TURNS does not change that. */
 void hud_output_init(screen_context_t ctx);
 
 /* A window a window manager event named (wm: that context; type: the event's). */
@@ -51,5 +53,10 @@ void hud_output_mirror(void);
 void hud_output_set_turns(int on);
 
 void hud_output_shutdown(void);
+
+/* The distance for the next picture, used with CR_HUD_NUMBER=1 only (hud_distance=1 in
+ * settings.txt): the sender's text, whether the lane row takes the bottom of the picture (the
+ * number goes to the top then), and the picture's opacity. */
+void hud_output_set_distance(const char *text, int at_top, float alpha);
 
 #endif

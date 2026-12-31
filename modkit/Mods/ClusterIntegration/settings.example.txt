@@ -92,6 +92,22 @@
 #   (they show where you are: think before you post them)
 #waze_turns=1
 
+# The distance next to the animation's arrow on the head-up display.
+#   0 = a bar that empties towards the turn (default)
+#   1 = a number ("200 m") in the bottom right corner instead of the bar
+# Takes effect with the next restart of the MMI. The box in the cockpit keeps
+# both. Google Maps counts in steps of 100 m above 100 m, and so does the
+# number.
+#hud_distance=0
+
+# Which arrow the head-up display shows before a turn.
+#   0 = the animated one (default)
+#   1 = Audi's own arrow with its own distance, for the phone's turns too
+# Takes effect with the next restart of the MMI. The box in the cockpit keeps
+# the animation; turn_animation=0 brings Audi's arrow back in both places. With
+# 1 hud_distance has nothing to change.
+#hud_audi_arrow=0
+
 # Box, head-up display and flag put a small hook into Audi's navigation
 # program. With all three lines at 0 the hook is taken out again and the
 # navigation program is the car's own file, byte for byte.

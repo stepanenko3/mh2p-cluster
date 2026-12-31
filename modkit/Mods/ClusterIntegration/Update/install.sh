@@ -287,6 +287,12 @@ esac
 #                           and the head-up display; log and probe show
 #                           nothing and only write waze_nav.log; trial shows
 #                           the turn and keeps logs and pictures as log does
+#   hud_distance=0|1        with the turn animation, on the head-up display: 0 =
+#                           the bar next to the arrow (the default), 1 = the
+#                           distance as a number ("200 m") instead of it
+#   hud_audi_arrow=0|1      with the turn animation, on the head-up display: 0 =
+#                           the animated arrow (the default), 1 = Audi's own
+#                           arrow; the box in the cockpit keeps the animation
 #   turn_animation_rename=0|1  with the turn animation: Audi's box and head-up
 #                           display windows get names the display manager
 #                           does not take (1, the default); 0 leaves them
@@ -347,7 +353,7 @@ rm -f "$SETTINGS_STAGE"
 if [[ -f "$SETTINGS_SRC" ]]; then
     awk '{ sub(/\r$/, ""); sub(/#.*$/, ""); gsub(/[ \t]/, "") }
          /^$/ { next }
-         /^(carplay_map|turn_box|turn_box_on_map|destination_flag|carplay_turns|carplay_phone|carplay_phone_log|carplay_multitouch|daemon_log|carplay_park_sensors|turn_animation_rename|park_auto_camera|park_reverse_view|cockpit_menu|aa_view_insets|aa_arrival|aa_arrival_line)=[01]$/ { print; next }
+         /^(carplay_map|turn_box|turn_box_on_map|destination_flag|carplay_turns|carplay_phone|carplay_phone_log|carplay_multitouch|daemon_log|carplay_park_sensors|turn_animation_rename|hud_distance|hud_audi_arrow|park_auto_camera|park_reverse_view|cockpit_menu|aa_view_insets|aa_arrival|aa_arrival_line)=[01]$/ { print; next }
          /^hud_navigation=[012]$/ { print; next }
          /^carplay_wired=[012]$/ { print; next }
          /^turn_animation=[0-9]+$/ { print; next }
@@ -1017,8 +1023,18 @@ for proc in cluster gal gal.real dio_manager dio_manager.real maneuver_render wa
 done
 print ""
 
-# cmp first; if identical skip. Otherwise backup any existing DST and copy.
+# cmp first; if identical skip. Otherwise backup any existing DST and put SRC
+# there in one step (put_staged): a copy that fails or comes out short leaves
+# the file that was there. FILES_FAILED collects what did not go in, for the
+# end of the log.
+FILES_FAILED=""
 install_file() {
+    install_file_do "$1" "$2"
+    irc=$?
+    [[ $irc -ge 2 ]] && FILES_FAILED="$FILES_FAILED ${2##*/}"
+    return $irc
+}
+install_file_do() {
     src="$1"; dst="$2"
     if [[ ! -f "$src" ]]; then
         print "missing source:    $src"
@@ -1040,16 +1056,16 @@ install_file() {
         [[ $vrc -eq 2 ]] && print "backup verified:   by size only (no content comparison tool on this unit)"
         [[ $vrc -eq 0 && "$FILE_CMP" == wc ]] && print "backup verified:   by size, line and word counts (no checksum tool on this unit)"
         print "backup target:     $dst -> $bk"
-        note "replace $dst backup=$bk"
     else
-        note "add $dst"
+        bk=""
     fi
-    cp -p "$src" "$dst" || { print -u2 "ERROR: copy failed: $src -> $dst"; return 3; }
+    put_staged "$src" "$dst" keep || { print -u2 "ERROR: copy failed: $src -> $dst (is /mnt/app full?); what was there is untouched"; return 3; }
+    if [[ -n "$bk" ]]; then note "replace $dst backup=$bk"; else note "add $dst"; fi
     print "install:           $dst"
 }
 
-# put_staged SRC DST text|file: DST gets SRC's content in one step. The copy
-# is made next to DST as DST.new, made executable and compared with SRC (line
+# put_staged SRC DST text|file|keep: DST gets SRC's content in one step. The copy
+# is made next to DST as DST.new, made executable (not with keep) and compared with SRC (line
 # by line for a script, with the unit's comparison for a program); only then
 # it is renamed over DST. Both names are in one folder, so the rename swaps
 # the name at once: DST is the old file or the new one, never missing and
@@ -1057,7 +1073,7 @@ install_file() {
 put_staged() {
     typeset vrc
     rm -f "$2.new" 2>/dev/null
-    if ! cp -p "$1" "$2.new" 2>/dev/null || ! chmod 755 "$2.new" 2>/dev/null; then
+    if ! cp -p "$1" "$2.new" 2>/dev/null || { [[ "$3" != keep ]] && ! chmod 755 "$2.new" 2>/dev/null; }; then
         rm -f "$2.new" 2>/dev/null
         return 1
     fi
@@ -1522,7 +1538,7 @@ else
     fi
 fi
 
-# Audi defaults for the Android Auto map video. The cluster entry built into
+# Audi defaults for the Android Auto map video and the log. The cluster entry built into
 # gal_cluster.so (modkit/template/template.txt) lays the phone's UI out for a
 # 1920x1080 frame of which the cockpit shows the centre rows, so the daemon
 # has to fill and the hook has to ask the phone for 1080 (gal env below).
@@ -1530,7 +1546,10 @@ fi
 # right edge (seen on an A6 C8; an e-tron owner had set these by hand).
 # config_overrides.txt is applied after this and wins.
 if [[ "$OEM" == "AU" ]]; then
-    for kv in 'gal_h264.codecRes=1080' 'gal_h264.mode="fill"' 'gal_h264.panY=0.0'; do
+    # cluster.log: the release writes every line twice, the second time as a
+    # hashed copy, up to 50 MB each. Without a writable card both are in /tmp,
+    # which is memory. One log of 5 MB is enough for a report.
+    for kv in 'gal_h264.codecRes=1080' 'gal_h264.mode="fill"' 'gal_h264.panY=0.0' 'enableFileHashing=false' 'logFileSize=5'; do
         if apply_override "${kv%%=*}" "${kv#*=}"; then
             print "audi default:      ${kv%%=*} = ${kv#*=}"
             note "override $CLUSTER_DIR/cluster_config.json $kv (audi default)"
@@ -1894,6 +1913,53 @@ else
     fi
 fi
 rm -f "$ANIM_STAGE"
+# hud_audi_arrow: which arrow the head-up display shows, the animation's (0,
+# the default) or Audi's own (1). turn_anim.sh hands the marker to the renderer
+# (CR_HUD_AUDI), which then goes on mirroring Audi's window during a turn. It
+# has to keep running for that: Audi's windows carry other names meanwhile.
+HUDAUDI_DST="$CLUSTER_DIR/turn_anim_hudaudi"
+HUDAUDI=0
+if [[ $WANT_ANIM -eq 1 && $ANIM_AS -eq 0 && $WANT_HUD -gt 0 && "${SET_hud_audi_arrow:-0}" == 1 ]]; then
+    if [[ ! -f "$HUDAUDI_DST" ]]; then
+        : > "$HUDAUDI_DST" && note "add $HUDAUDI_DST"
+    fi
+    if [[ -f "$HUDAUDI_DST" ]]; then
+        HUDAUDI=1
+        print "hud arrow:         Audi's own (hud_audi_arrow=1 in settings.txt; active after the next restart)"
+    else
+        print "hud arrow:         WARN $HUDAUDI_DST could not be written, the animation stays"
+    fi
+else
+    [[ -f "$HUDAUDI_DST" ]] && rm -f "$HUDAUDI_DST" && print "hud arrow:         removed $HUDAUDI_DST" && note "remove $HUDAUDI_DST"
+    if [[ "${SET_hud_audi_arrow:-0}" == 1 ]]; then
+        print "hud arrow:         hud_audi_arrow=1 has nothing to do (no animation on the head-up display here)"
+    elif [[ -n "${SET_hud_audi_arrow:-}" ]]; then
+        print "hud arrow:         the animation's (hud_audi_arrow=0 in settings.txt)"
+    fi
+fi
+
+# hud_distance: the distance next to the animation on the head-up display, as
+# a bar (0, the default) or as a number (1). turn_anim.sh hands the marker to
+# the renderer (CR_HUD_NUMBER). The box in the cockpit has both anyway.
+HUDNUM_DST="$CLUSTER_DIR/turn_anim_hudnum"
+if [[ $WANT_ANIM -eq 1 && $ANIM_AS -eq 0 && $WANT_HUD -gt 0 && "${SET_hud_distance:-0}" == 1 ]]; then
+    if [[ ! -f "$HUDNUM_DST" ]]; then
+        : > "$HUDNUM_DST" && note "add $HUDNUM_DST"
+    fi
+    if [[ -f "$HUDNUM_DST" ]]; then
+        print "hud distance:      number (hud_distance=1 in settings.txt; active after the next restart)"
+        [[ $HUDAUDI -eq 1 ]] && print "hud distance:      not seen while hud_audi_arrow=1 (Audi's arrow has a distance of its own)"
+    else
+        print "hud distance:      WARN $HUDNUM_DST could not be written, the bar stays"
+    fi
+else
+    [[ -f "$HUDNUM_DST" ]] && rm -f "$HUDNUM_DST" && print "hud distance:      removed $HUDNUM_DST" && note "remove $HUDNUM_DST"
+    if [[ "${SET_hud_distance:-0}" == 1 ]]; then
+        print "hud distance:      ignored (hud_distance needs turn_animation and hud_navigation, and Audi's own navigation)"
+    elif [[ -n "${SET_hud_distance:-}" ]]; then
+        print "hud distance:      bar (hud_distance=0 in settings.txt)"
+    fi
+fi
 
 # Waze's turn from its card on the cockpit map (waze_turns in settings.txt; off
 # without a word from the card). Waze gives the car no route guidance, so the
@@ -2499,6 +2565,12 @@ fi
 if [[ -n "$INSTALL_FAILED" ]]; then
     print -u2 "ERROR: install incomplete, the wrapper is not in place for:$INSTALL_FAILED (the ERROR lines above say why)."
     print -u2 "       For each name the unit runs what was at $APPS_DIR/NAME before this run; the rest of the mod is installed."
+fi
+if [[ -n "$FILES_FAILED" ]]; then
+    print -u2 "ERROR: install incomplete, not installed:$FILES_FAILED (the ERROR lines above say why)."
+    print -u2 "       The unit keeps the version of these files it had before this run, or none. Run the card again."
+fi
+if [[ -n "$INSTALL_FAILED$FILES_FAILED" ]]; then
     print "Done, with errors."
     exit 5
 fi

@@ -12,7 +12,7 @@ SCENE_SRC = scene/scene.cpp scene/geometry.cpp scene/layout.cpp scene/lane_panel
 DEMO_SRC  = mh2p/maneuver_demo.c
 COMMON    = -O2 -Wall -Icommon -Imh2p -I.
 
-.PHONY: mac mh2p probe boxtest composetest boxastest boxstarttest clean
+.PHONY: mac mh2p probe boxtest composetest hudcomposetest boxastest boxstarttest clean
 
 # ---- macOS preview -------------------------------------------------------
 MAC_OUT  = out/mac
@@ -88,6 +88,12 @@ composetest: mh2p/box_compose_test.c mh2p/box_compose.c mh2p/box_compose.h
 	cc -std=c99 -Wall -Wextra -Imh2p mh2p/box_compose_test.c mh2p/box_compose.c -o out/box_compose_test
 	out/box_compose_test
 
+# ---- the head-up display's picture with bar and number; PICTURES= the renderer's own (CMD_SCREENSHOT) ----
+hudcomposetest: mh2p/hud_compose_test.c mh2p/hud_compose.c mh2p/hud_compose.h mh2p/font_atlas.h
+	@mkdir -p out
+	cc -std=c99 -Wall -Wextra -fsanitize=address,undefined -Imh2p mh2p/hud_compose_test.c mh2p/hud_compose.c -o out/hud_compose_test
+	out/hud_compose_test $(PICTURES)
+
 # ---- box_output.c on the Asian firmware (CR_BOX_AS=1), against a fake Screen ----
 boxastest: mh2p/box_output_as_test.c mh2p/box_as_fake.c mh2p/box_output.c mh2p/box_compose.c mh2p/box_compose.h mh2p/box_output.h
 	@mkdir -p out
@@ -98,12 +104,14 @@ boxastest: mh2p/box_output_as_test.c mh2p/box_as_fake.c mh2p/box_output.c mh2p/b
 	BOX_AS_FAKE=annot out/box_output_as_test 2>out/box_output_as_test_annot.log
 
 # box_output.c and hud_output.c at the start: Audi's windows made at an unlucky moment (on the build machine)
-boxstarttest: mh2p/box_output_start_test.c mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c
+boxstarttest: mh2p/box_output_start_test.c mh2p/arcore_fake.c mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c
 	@mkdir -p out
 	cc -std=gnu99 -Wall -Wextra -DPLATFORM_MH2P -Imh2p -Icommon mh2p/box_output_start_test.c \
 	  mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c -o out/box_output_start_test
-	@r=0; for c in gap hudgap hudfirst silent late again nohud; do \
-	  out/box_output_start_test $$c 2>out/box_output_start_test_$$c.log || r=1; done; exit $$r
+	cc -std=gnu99 -Wall -Wextra -shared -fPIC mh2p/arcore_fake.c -o out/libarcore_fake.so
+	@rm -f out/start.failed; for c in gap hudgap hudfirst silent late again nohud mirror mirrorplain selfcheck selfcheckown ours audi audicmd; do \
+	  { out/box_output_start_test $$c out/libarcore_fake.so 2>out/box_output_start_test_$$c.log || touch out/start.failed; } & \
+	  done; wait; [ ! -f out/start.failed ]
 
 clean:
 	rm -rf out
