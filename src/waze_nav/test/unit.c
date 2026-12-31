@@ -139,11 +139,17 @@ static void state_tests(void) {
     int fd, n, i;
     wn_state_init(&s, path);
     unlink(path);
-    OK(wn_state_poll(&s) == WN_ST_NONE, "no file");
-    OK(access(path, F_OK) != 0, "none made");
-    fd = open(path, O_RDWR | O_CREAT, 0644);
-    OK(wn_state_poll(&s) == WN_ST_NONE, "empty file");
-    OK(wn_state_show(&s, &t) == 0 || 1, "-");
+    OK(wn_state_poll(&s) == WN_ST_EMPTY, "no file");
+    OK(access(path, F_OK) != 0, "none made by looking");
+    /* after a start of the car: no record of the phone's yet. Made for every user, and the phone's own open() finds it */
+    { mode_t um = umask(077); OK(wn_state_show(&s, &t) == 0 && stat(path, &a1) == 0 && (a1.st_mode & 0777) == 0666, "made for all"); umask(um); }
+    OK(wn_state_poll(&s) == WN_ST_OURS, "ours in it"); slurp(c, sizeof(c)); OK(strstr(c, "slot_0_type:n:2\n") != NULL, "the turn: %s", c);
+    fd = open(path, O_WRONLY | O_CREAT, 0644); n = phone_text(b, sizeof(b), "Google Maps", "x", 1, 500); phone_put(fd, b, n);
+    OK(wn_state_poll(&s) == WN_ST_BUSY, "Google writes into the file we made"); slurp(c, sizeof(c)); OK(!strcmp(b, c), "and nothing else is in it");
+    close(fd); unlink(path); fd = open(path, O_RDWR | O_CREAT, 0644); wn_state_close(&s);
+    OK(wn_state_poll(&s) == WN_ST_EMPTY, "empty file");
+    OK(wn_state_show(&s, &t) == 0 && wn_state_poll(&s) == WN_ST_OURS, "written into an empty file");
+    OK(wn_state_clear(&s) == 0 && wn_state_poll(&s) == WN_ST_FREE, "taken back"); s.shown = s.nudge = 0;
     n = phone_text(b, sizeof(b), "Waze", "Home", 0, 0); phone_put(fd, b, n); stat(path, &a1);
     OK(wn_state_poll(&s) == WN_ST_FREE, "Waze guides");
     OK(wn_state_show(&s, &t) == 0, "written"); stat(path, &a2);
@@ -176,10 +182,11 @@ static void state_tests(void) {
     n = phone_text(b, sizeof(b), "Google Maps", "x", 1, 500); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google guides");
     n = phone_text(b, sizeof(b), "Google Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Google loads");
     n = phone_text(b, sizeof(b), "Maps", "x", 0, 0); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "Apple Maps");
-    n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\nslot_count:n:0\ncurrent_slot:n:-1\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "no session");
+    n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\nslot_count:n:0\ncurrent_slot:n:-1\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_QUIET, "no session");
     /* beta 8's dio_manager wrapper: every new CarPlay connection starts with these two lines, over ours as well */
     n = phone_text(b, sizeof(b), "Waze", "x", 0, 0); phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t); OK(wn_state_poll(&s) == WN_ST_OURS, "ours before a new connection");
-    n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_BUSY, "a new connection");
+    n = snprintf(b, sizeof(b), "@cluster_cp\nsession_active:b:false\n"); phone_put(fd, b, n); OK(wn_state_poll(&s) == WN_ST_QUIET, "a new connection");
+    OK(wn_state_show(&s, &t) == 0 && wn_state_poll(&s) == WN_ST_OURS, "a turn over it"); wn_state_clear(&s); OK(wn_state_poll(&s) == WN_ST_FREE, "not put back");
     n = phone_text(b, sizeof(b), "Waze", "x", 0, 0); phone_put(fd, b, n - 5); OK(wn_state_poll(&s) == WN_ST_NONE, "half a record");
     /* ours over a longer one: seen */
     phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t);
@@ -193,6 +200,33 @@ static void state_tests(void) {
     { wn_state k; wn_state_init(&k, path); OK(wn_state_poll(&k) == WN_ST_OURS, "left behind"); wn_state_clear(&k); slurp(c, sizeof(c));
       OK(!strstr(c, "supports_rg:n:1") && !strstr(c, "slot_0"), "crash cleaned: %s", c); wn_state_close(&k); }
     close(fd); wn_state_close(&s);
+}
+
+static long says(const char *c, const char *k) { const char *p = strstr(c, k); return p ? atol(p + strlen(k)) : -999; }
+/* 0 m, and a new manoeuvre as far away as the last one was. What the JAR makes of them: test/jar_parser.py and test/sim. */
+static void say_tests(void) {
+    static const struct { wn_turn t; long was, m, first; } far[] = { { WN_LEFT, 10, 10, 20 }, { WN_LEFT, 0, 0, 10 }, { WN_LEFT, 300, 300, 310 },
+        { WN_LEFT, 990, 990, 1000 }, { WN_LEFT, 1100, 1100, 1200 }, { WN_LEFT, 19900, 19900, 19800 }, { WN_LEFT, 21000, 21000, 22000 },
+        { WN_ARRIVE, 70, 70, 60 }, { WN_ARRIVE, 60, 60, 70 }, { WN_LEFT, 300, 290, 290 }, { WN_LEFT, 10, 0, 0 }, { WN_RIGHT, 10, 10, 10 } };
+    wn_state s;
+    wn_shown t = { 1, WN_RIGHT, 0, 0, 1001 };
+    char c[4096];
+    unsigned i;
+    wn_state_init(&s, "x");
+    wn_state_record(&s, &t, c, sizeof(c)); OK(says(c, "dist_to_maneuver:n:") == -1 && says(c, "slot_0_distance:n:") == -2, "0 m: %s", c);
+    s.nudge = 1; wn_state_record(&s, &t, c, sizeof(c)); OK(says(c, "slot_0_distance:n:") == -3, "0 m again: %s", c);
+    t.meters = 10; s.nudge = 0; wn_state_record(&s, &t, c, sizeof(c)); OK(says(c, "dist_to_maneuver:n:") == 10 && !strstr(c, "slot_0_distance"), "10 m: %s", c);
+    for (i = 0; i < sizeof(far) / sizeof(far[0]); i++) {
+        wn_shown a = { 1, WN_RIGHT, 0, 0, 7 }, b = { 1, WN_LEFT, 0, 0, 8 };
+        a.meters = far[i].was; b.turn = far[i].t; b.meters = far[i].m;
+        wn_state_init(&s, "x");
+        OK(wn_state_say(&s, &a, 1000) == a.meters && wn_state_say(&s, &a, 1200) == a.meters, "the first turn as it is");
+        OK(wn_state_say(&s, &b, 5000) == far[i].first && wn_state_say(&s, &b, 5599) == far[i].first, "%ld after %ld", b.meters, a.meters);
+        OK(wn_state_say(&s, &b, 5600) == b.meters && wn_state_say(&s, &b, 5700) == b.meters, "and then %ld", b.meters);
+    }
+    { wn_shown a = { 1, WN_RIGHT, 0, 30, 7 }, b = { 1, WN_LEFT, 0, 30, 8 };
+      wn_state_init(&s, "x"); wn_state_say(&s, &a, 0); OK(wn_state_say(&s, &b, 100) == 40, "a step"); b.meters = 20;
+      OK(wn_state_say(&s, &b, 200) == 20 && wn_state_say(&s, &b, 300) == 20, "the display goes on: at once"); b.meters = 30; OK(wn_state_say(&s, &b, 400) == 30, "once a turn"); }
 }
 
 /* Both write at once; a reader like the JAR's looks. It must never see a Google record with a value of ours. */
@@ -373,7 +407,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     snprintf(path, sizeof(path), "%s/waze_nav_unit.%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    filter_tests(); blank_tests(); state_tests(); shot_tests(); health_tests(); video_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
+    filter_tests(); blank_tests(); state_tests(); say_tests(); shot_tests(); health_tests(); video_tests(); race_test(argc > 1 ? atoi(argv[1]) : 3000);
     unlink(path);
     printf("%d checks, %d failed\n", all, bad);
     return bad != 0;

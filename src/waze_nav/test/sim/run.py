@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen"]
+          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -75,7 +75,7 @@ def build(src, name, fault, dst):
         every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
         t = rnd.randint(5000, 12000)
         while t < end - 6000:
-            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen")]), t)); t += rnd.randint(14000, 22000)
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession")]), t)); t += rnd.randint(14000, 22000)
     for fault, mid in plan:
         if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
         if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
@@ -101,6 +101,10 @@ def build(src, name, fault, dst):
         if fault in ("google", "google_card"):
             if fault == "google": rows = cover(rows, "google", mid, mid + 10000)
             guides.append((mid, mid + 10000))
+        if fault == "norecord":                 # a new start of the car: no file until an app that guides comes
+            ev.append((0, "nofile 1")); off.append((0, 5000)); every = 0; guides.append((mid, mid + 10000))
+        if fault == "nosession":                # the phone connected, connects again with the map still on, and never says a word
+            open_off = [(40, "state states/off"), (mid, "state states/off")]; ev += open_off; every = 0; off += [(0, 4500), (mid, mid + 4500)]
         if fault == "restart":                  # waze_nav.sh waits twice as long each time
             ev.append((mid + 130, "crash")); off.append((mid + 130, mid + 130 + (5000 << sum(e[1] == "crash" for e in ev))))
         if fault == "replug": ev += [(mid, "map 0"), (mid + 7000, "map 1")]; off.append((mid, mid + 7000))
@@ -108,7 +112,8 @@ def build(src, name, fault, dst):
     shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst + "/states")
     if stuck: open(dst + "/stuck", "w").write(str(stuck))
     k = 0
-    for t in range(first, end, every):              # the phone writes its route now and then: every time over our turn
+    if fault == "nosession": open(dst + "/states/off", "w").write("@cluster_cp\nsession_active:b:false\n")
+    for t in range(first, end, every) if every else ():              # the phone writes its route now and then: every time over our turn
         if any(a <= t < b for a, b in guides) or any(a <= t < b for a, b in gone): continue
         open(dst + "/states/w%d" % k, "w").write(phone(app[0], left=9000 - t // 20)); ev.append((t, "state states/w%d" % k)); k += 1
     for a, b in guides:
@@ -138,14 +143,21 @@ def outputs(text):
 
 def hud(states, lines):
     """What the JAR hands on over time: [(ms, None or (type, angle, street, metres))]."""
-    out, on, man, dist = [], False, None, None
+    out, on, man, dist, passed = [], False, None, None, None
+    # what HudTurnFeed and FarDistanceCarPlay make of it: 0 is dropped, and a new manoeuvre's distance that reads like the
+    # last of the one before is taken for a repeat of that
+    reads = lambda m: 0 if m < 0 else (m + 5) // 10 * 10 if m < 995 else (m + 50) // 100 * 100
+    arrow = lambda v: ({49: 13, 50: 14}.get(v[0], v[0]),) + v[1:]
     for (t, _), ls in zip(states, lines):
         for l in ls:
             w = l.split()
             if w[0] == "start": on = True
-            elif w[0] == "stop": on, man, dist = False, None, None
-            elif w[0] == "maneuver": man = (int(w[1]), int(w[3]), l.split("road '", 1)[1][:-1])
-            elif w[0] == "distance": dist = int(w[1])
+            elif w[0] == "stop": on, man, dist, passed = False, None, None, None
+            elif w[0] == "maneuver":
+                new = (int(w[1]), int(w[3]), l.split("road '", 1)[1][:-1])
+                if man and arrow(man) != arrow(new) and dist is not None: passed, dist = reads(dist), None
+                man = new
+            elif w[0] == "distance" and int(w[1]) and reads(int(w[1])) != passed: dist, passed = max(0, int(w[1])), None
         v = man + (dist,) if on and man else None
         if not out or out[-1][1] != v: out.append((t, v))
     return out
@@ -301,7 +313,9 @@ def main():
     shown = tot["right"] + tot["held"] + tot["wrong"]
     tot["man_pct"] = 100 * (shown - tot["wrong"]) / shown if shown else 100
     tot["dist_pct"] = 100 * tot["dist_right"] / tot["dist"] if tot["dist"] else 100
-    tot["pass"] = not tot["wrong"] and not tot["guide_bad"] and tot["man_pct"] >= 98 and tot["dist_pct"] >= 98 and bool(tot["dist"]) and not tot["blinks"]
+    bare = [x["drive"] + "." + x["fault"] for x in res if x["score"]["no_dist"] > 2]
+    if bare: print("NO DISTANCE: a turn stood without its number in " + " ".join(bare))
+    tot["pass"] = not bare and not tot["wrong"] and not tot["guide_bad"] and tot["man_pct"] >= 98 and tot["dist_pct"] >= 98 and bool(tot["dist"]) and not tot["blinks"]
     for x in res:
         s = x["score"]
         if s["wrong"] or s["missed"] or s["guide_bad"] or s["dist_right"] < .98 * s["dist"] or len(res) < 20:

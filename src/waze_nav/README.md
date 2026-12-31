@@ -4,7 +4,8 @@ Waze gives the car no turns over CarPlay, only its map. This program reads the t
 (arrow and distance) and hands it to the same place the iPhone's own route guidance goes, so Audi's box and the head-up
 display show it. `waze_turns` in `settings.txt`, off by default. Audi MH2p only.
 
-**State: it has read the cockpit in one car (Q8, P2873) without showing anything. It has not shown a turn in a car yet.**
+**State: version 21 has shown turns in one car (Q8, P2873), on three short drives on 2026-12-31. What was wrong there is in
+`docs/audi-notes.md`; version 22 has been on a computer only.**
 
 ```
 display 2 (cockpit picture) -> card -> arrow + distance -> filter -> /tmp/cluster_cp.state -> JAR -> box, head-up display
@@ -23,7 +24,9 @@ Rules it keeps:
 
 - It writes the state file, its log and, with `probe`, `log` and `trial`, pictures of the cockpit (at most 192, 50 MB). Nothing goes to the car's assistants or its buses.
 - Nothing is better than something wrong: an icon or a number it is not sure of shows nothing.
-- An app with guidance of its own (Google Maps, Apple Maps) comes first; ours is taken back at once.
+- An app with guidance of its own (Google Maps, Apple Maps) comes first; ours is taken back at once. A phone that has said
+  nothing about a route yet (no state file, or only "no session") does not guide: 3 s after the CarPlay map is there, Waze's
+  turn is shown.
 
 Limits: only while the map with the card is in the cockpit. No street, lanes or arrival time. Waze draws some
 roundabouts as a ring of arcs with the exit's number and no direction: those give the distance and "Exit N" in the
@@ -71,14 +74,14 @@ and hands the state file to the JAR's own parser, so the score is of what the bo
 cc -std=gnu99 -O2 test/sim/pack.c wn_shot.c wn_reader.c -o pack -lm
 cc -std=gnu99 -O2 -DWN_SIM main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c test/sim/sim.c test/sim/play.c -o sim -lm
 python3 test/sim/make_drive.py DRIVES Inter.ttf pack       # draws the drives
-python3 test/sim/run.py DRIVES OUT sim                     # every drive with 19 faults, clock as fast as it goes
+python3 test/sim/run.py DRIVES OUT sim                     # every drive with 22 faults, clock as fast as it goes
 python3 test/sim/run.py DRIVES OUT2 sim --real --same=OUT  # the same on the real clock
 sh test/sim/qnx.sh OUT SERIAL PARTS twins.clean            # the car's own binary in QNX 6.5 under QEMU
 ```
 
 `-DWN_SIM` changes the clock and writes the readings down; without it `main.c` compiles to the same program as before.
 Faults: card gone, pictures dropped, late or standing still, slow or failing reads, a display that fails until it is opened anew, black screen, a call, Google Maps and
-back, a restart, a disconnect. `make_drive.py ... s17` draws three minutes with everything (town, motorway, jams, tunnels, other cards of Waze's over this one, a card that moves, jumps of the distance), `r17` the random drive number 17 (any turn, size, place and form of
+back, a restart, a disconnect, a phone that never writes a record or only "no session". `make_drive.py ... s17` draws three minutes with everything (town, motorway, jams, tunnels, other cards of Waze's over this one, a card that moves, jumps of the distance), `r17` the random drive number 17 (any turn, size, place and form of
 the card, metres or miles), `run.py --faults=clean,mix1,mix2` puts several faults one after another at random times.
 `OUT/report.html` shows a drive with its time line; its head-up display is an imitation.
 

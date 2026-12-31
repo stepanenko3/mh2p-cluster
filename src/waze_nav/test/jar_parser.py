@@ -16,6 +16,7 @@ steps = [
     ("right 300", rec(R, 0, 300, 1001) + "\n" * 200, ["start", "maneuver 2 angle 90 junction 0 side 0 road ''", "distance 300"]),
     ("right 290", rec(R, 0, 290, 1001), ["distance 290"]),
     ("right 450 next", rec(R, 0, 450, 1002), ["distance 450"]),
+    ("right 0", rec(R, 0, 0, 1002), ["distance -2"]),       # a distance of 0 the JAR drops; what it makes of this one: drive-sim's chain
     ("roundabout", rec(12, -90, 200, 1003), ["maneuver 28 angle -90 junction 1 side 0 road ''", "distance 200"]),
     ("exit 3", rec(14, 3, 150, 1006), ["maneuver 3 angle 0 junction 1 side 0 road 'Exit 3'", "distance 150"]),
     ("uturn right", rec(11, 0, 120, 1004), ["maneuver 4 angle 180 junction 0 side 1 road ''", "distance 120"]),

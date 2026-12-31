@@ -95,7 +95,8 @@ int main(int argc, char **argv) {
     long long read0 = 0, find0 = 0, slowest0 = 0;
     long blanks = 0, still = 0, stood = 0, stands = 0;      /* stood: the video stands still, for so long; stands: how often it did */
     long long looked = 0, before = 0;   /* the last look; how long before the first one with the turn that was */
-    int told = 0, watched = 1;
+    long long empty_since = -1;
+    int told = 0, watched = 1, quiet = 0, unsaid = 0;   /* quiet: the phone has said nothing about a route; unsaid: nor which app it is */
     long long last_ok = 0, blank_since = -1;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
@@ -171,9 +172,9 @@ int main(int argc, char **argv) {
             wn_filter_reset(&filter);
         } else if (stood) { CHAT("%s after %ld ms", alive ? "the phone's video goes on" : "the map is off", stood); stood = 0; }
         st = wn_state_poll(&state);
-        if (st == WN_ST_NONE && prev_st != WN_ST_NONE && access(state_path, F_OK) == 0) { usleep(1000); st = wn_state_poll(&state); }
+        if ((st == WN_ST_NONE || st == WN_ST_EMPTY) && prev_st != st && access(state_path, F_OK) == 0) { usleep(1000); st = wn_state_poll(&state); }
         if (st != prev_st && !(prev_st == WN_ST_FREE && st == WN_ST_OURS) && !(prev_st == WN_ST_OURS && st == WN_ST_FREE)) {
-            static const char *names[] = { "none", "busy", "free", "ours", "mixed" };
+            static const char *names[] = { "none", "busy", "free", "ours", "mixed", "empty", "no session" };
             CHAT("state file: %s (session %d, app \"%s\", supports_rg %d, route_state %d, %d bytes)",
                 names[st], state.session, state.app, state.supports_rg, state.route_state, state.size);
         }
@@ -183,11 +184,26 @@ int main(int argc, char **argv) {
             last_changes = state.changes;
         }
         prev_st = st;
+        /* Empty for a moment: the phone is writing. */
+        if (st != WN_ST_EMPTY) empty_since = -1;
+        else {
+            if (empty_since < 0) empty_since = t;
+            if (t - empty_since < 1000) st = WN_ST_NONE;
+        }
 
         /* May we show at all? Not within a second of another app's guidance. A phone that does not say its app is Waze
          * must have been without turns for 3 s: another one may be about to guide. The picture is looked at right away. */
         if (st == WN_ST_BUSY) busy_at = t;
-        if (st == WN_ST_FREE || st == WN_ST_OURS) { if (free_since < 0) free_since = t; }
+        /* No record at all, or only "no session", while the map runs: after a start of the car Waze goes on with its route and
+         * the phone says nothing about it until the next one (seen in a car: six minutes and more without a turn). An app that
+         * guides says so with its first turn. So these count as free, from 3 s after the map or the "no session" came. */
+        if (!alive) quiet = 0;
+        else if (st == WN_ST_EMPTY || st == WN_ST_QUIET) {
+            if (!quiet) { free_since = t; unsaid = 1; if (filter.now.active) { wn_filter_reset(&filter); changed = 1; } }
+            quiet = 1;
+        } else if (st != WN_ST_NONE) quiet = 0;
+        if (st == WN_ST_FREE) unsaid = 0;
+        if (st == WN_ST_FREE || st == WN_ST_OURS || quiet) { if (free_since < 0) free_since = t; }
         else if (st != WN_ST_NONE || !alive) free_since = -1;
         if (!alive || free_since < 0) {
             if (filter.now.active) { wn_filter_reset(&filter); changed = 1; }
@@ -195,7 +211,7 @@ int main(int argc, char **argv) {
             mine = 0;
         }
 
-        may = alive && free_since >= 0 && t - free_since >= (is_waze(state.app) ? 0 : 3000) && (!busy_at || t - busy_at >= 1000);
+        may = alive && free_since >= 0 && t - free_since >= (is_waze(state.app) && !unsaid ? 0 : 3000) && (!busy_at || t - busy_at >= 1000);
         if (may && !might && filter.now.active) changed = 1;
         might = may;
 
@@ -292,11 +308,13 @@ int main(int argc, char **argv) {
         }
 
         if (show && may) {
+            wn_shown say = filter.now;
+            if (say.active) say.meters = wn_state_say(&state, &filter.now, t);
             st = wn_state_poll(&state);                 /* again, right before writing */
-            if (filter.now.active && (st == WN_ST_FREE || (st == WN_ST_OURS && (!mine || !same(&put, &filter.now))))) {
-                if (st == WN_ST_FREE && mine) lost++;
-                if (wn_state_show(&state, &filter.now) == 0) {
-                    mine = 1; put = filter.now; writes++;
+            if (say.active && (st == WN_ST_FREE || (quiet && (st == WN_ST_EMPTY || st == WN_ST_QUIET)) || (st == WN_ST_OURS && (!mine || !same(&put, &say))))) {
+                if (st != WN_ST_OURS && mine) lost++;
+                if (wn_state_show(&state, &say) == 0) {
+                    mine = 1; put = say; writes++;
                     if (put.id != told) CHAT("#%d written %lld ms after the first picture with it (the look before that one: %lld ms earlier)",
                                              put.id, now_ms() - filter.first_ms, before);
                     told = put.id;
