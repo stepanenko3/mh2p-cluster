@@ -1398,6 +1398,8 @@ void render_set_content_framing(float x,float y,float dolly) {
     cr_rect_retarget(&g_content_offset,offset,viewport_now());
 }
 void render_reset_content_offset(void) {memset(&g_content_offset,0,sizeof(g_content_offset));}
+/* mh2p-cluster, turn_gap=0: at the target at once */
+void render_settle_content_framing(void) {g_content_offset.current=g_content_offset.target;g_content_offset.active=0;}
 void render_get_content_framing(float *x,float *y,float *dolly) {
     if(x)*x=g_content_offset.current.x;
     if(y)*y=g_content_offset.current.y;
