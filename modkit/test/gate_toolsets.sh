@@ -499,6 +499,35 @@ printf 'turn_box=0\nhud_navigation=0\n' > "$SF"; out=$(run)
 [[ ! -f $TA && ! -f $AC/maneuver_render && ! -f $AC/komo_rename ]] && echo "$out" | grep -q 'turn animation:    OFF (on by default with turn_box or hud_navigation' && res "S box and head-up display off: no turn animation by default" PASS || { res "S turn animation without box and head-up display" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|window names'; }
 printf 'turn_box=0\nhud_navigation=1\n' > "$SF"; out=$(run)
 [[ "$(cat $TA 2>/dev/null)" == 300 && -x $AC/maneuver_render ]] && res "S head-up display alone: the turn animation is on by default" PASS || { res "S turn animation with the head-up display alone" FAIL; ls $AC; echo "$out" | grep 'turn animation'; }
+# hud_audi_arrow: Audi's arrow on the head-up display, the animation in the box, off by default
+HA=$AC/turn_anim_hudaudi
+rm -f "$SF"; out=$(run)
+[[ ! -e $HA ]] && ! echo "$out" | grep -q 'hud arrow:' && res "S hud_audi_arrow not set: the animation, no marker, no word" PASS || { res "S hud_audi_arrow default" FAIL; echo "$out" | grep 'hud arrow'; }
+printf 'hud_audi_arrow=1\nhud_distance=1\n' > "$SF"; out=$(run)
+[[ -f $HA && -f $TA && -f $AC/maneuver_render && ! -f $AC/turn_anim_nohud ]] && echo "$out" | grep -q "hud arrow:         Audi's own (hud_audi_arrow=1" && echo "$out" | grep -q 'hud distance:      not seen while hud_audi_arrow=1' && res "S hud_audi_arrow=1: marker set, the renderer stays" PASS || { res "S hud_audi_arrow=1" FAIL; ls $AC; echo "$out" | grep 'hud '; }
+printf 'hud_audi_arrow=0\n' > "$SF"; out=$(run)
+[[ ! -e $HA && -f $TA ]] && echo "$out" | grep -q "hud arrow:         removed $HA" && res "S hud_audi_arrow=0: back to the animation" PASS || { res "S hud_audi_arrow=0" FAIL; echo "$out" | grep 'hud arrow'; }
+printf 'hud_audi_arrow=1\n' > "$SF"; out=$(run)
+printf 'hud_audi_arrow=1\nturn_animation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HA && ! -f $TA ]] && echo "$out" | grep -q 'hud arrow:         hud_audi_arrow=1 has nothing to do' && res "S hud_audi_arrow=1 without the animation: nothing to do, marker out" PASS || { res "S hud_audi_arrow without animation" FAIL; echo "$out" | grep 'hud arrow'; }
+# hud_distance: the number instead of the bar on the head-up display, off by default
+HN=$AC/turn_anim_hudnum
+rm -f "$SF"; out=$(run)
+[[ ! -e $HN ]] && ! echo "$out" | grep -q 'hud distance:' && res "S hud_distance not set: the bar, no marker, no word" PASS || { res "S hud_distance default" FAIL; echo "$out" | grep 'hud distance'; }
+printf 'hud_distance=1\n' > "$SF"; out=$(run)
+[[ -f $HN && -f $TA ]] && echo "$out" | grep -q 'hud distance:      number (hud_distance=1' && res "S hud_distance=1: marker set" PASS || { res "S hud_distance=1" FAIL; ls $AC; echo "$out" | grep 'hud distance'; }
+out=$(run)
+[[ -f $HN ]] && echo "$out" | grep -q 'hud distance:      number' && res "S hud_distance=1 on the next run: stays" PASS || res "S hud_distance=1 again" FAIL
+printf 'hud_distance=0\n' > "$SF"; out=$(run)
+[[ ! -e $HN && -f $TA ]] && echo "$out" | grep -q "hud distance:      removed $HN" && echo "$out" | grep -q 'hud distance:      bar (hud_distance=0' && res "S hud_distance=0: back to the bar, the animation stays" PASS || { res "S hud_distance=0" FAIL; echo "$out" | grep 'hud distance'; }
+printf 'hud_distance=2\n' > "$SF"; out=$(run)
+[[ ! -e $HN ]] && echo "$out" | grep -q 'WARN line ignored (no known key=value): hud_distance=2' && res "S hud_distance=2: refused" PASS || res "S hud_distance=2" FAIL
+printf 'hud_distance=1\n' > "$SF"; out=$(run)
+printf 'hud_distance=1\nhud_navigation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HN && -f $TA ]] && echo "$out" | grep -q 'hud distance:      ignored (hud_distance needs' && res "S hud_distance=1 without the head-up display: ignored, marker out" PASS || { res "S hud_distance without head-up display" FAIL; echo "$out" | grep 'hud distance'; }
+printf 'hud_distance=1\nturn_animation=0\n' > "$SF"; out=$(run)
+[[ ! -e $HN && ! -f $TA ]] && echo "$out" | grep -q 'hud distance:      ignored (hud_distance needs' && res "S hud_distance=1 without the animation: ignored" PASS || { res "S hud_distance without animation" FAIL; echo "$out" | grep 'hud distance'; }
+rm -f "$SF"; out=$(run)
 printf 'turn_animation=0\n' > "$SF"; out=$(run)
 [[ ! -f $TA && ! -f $AC/maneuver_render && ! -f $AC/turn_anim.sh && ! -f $AC/flag_atlas.rgba ]] && ls "$MOD_PATH"/Backup/maneuver_render.backup.* >/dev/null 2>&1 && res "S turn_animation=0: switch and files out, the renderer kept in Backup/" PASS || { res "S turn_animation=0" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|remove animation'; }
 rm -f $NV/libarcore.so

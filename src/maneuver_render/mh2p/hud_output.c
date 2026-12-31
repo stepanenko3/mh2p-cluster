@@ -72,6 +72,11 @@ static mirror_gate_t g_gate;            /* what of Audi's our window holds a cop
 static unsigned g_read_failures = 0, g_mirrors = 0, g_pictures = 0;
 static const unsigned char *g_last_rgba = NULL;
 static int g_last_w = 0, g_last_h = 0;
+static int g_audi_arrow = 0;            /* CR_HUD_AUDI=1: Audi's own picture during a turn too, never ours */
+static int g_number = 0;                /* CR_HUD_NUMBER=1: the distance as a number instead of the bar */
+static char g_num_text[41] = "";
+static int g_num_top = 0;
+static float g_num_alpha = 0.0f;
 /* windows already looked at that are not Audi's "60" (a car without the display never has one) */
 static screen_window_t g_seen[64];
 static int g_seen_n = 0;
@@ -157,7 +162,10 @@ static void dump(const unsigned char *bp, int stride) {
 
 static void fill_picture(unsigned char *bp, int stride) {
     hud_compose_blank(bp, stride);
-    hud_compose_picture(bp, stride, g_last_rgba, g_last_w, g_last_h);
+    if (g_number)
+        hud_compose_number(bp, stride, g_last_rgba, g_last_w, g_last_h, g_num_text, g_num_top, g_num_alpha);
+    else
+        hud_compose_picture(bp, stride, g_last_rgba, g_last_w, g_last_h);
     if (g_force && g_dumps < 3 && g_turn_pictures == 45) dump(bp, stride);
 }
 
@@ -247,13 +255,17 @@ static void take_audi(screen_window_t w, int pid) {
 }
 
 void hud_output_init(screen_context_t ctx) {
-    const char *e = getenv("CR_HUD");
+    const char *e = getenv("CR_HUD"), *n = getenv("CR_HUD_NUMBER"), *a = getenv("CR_HUD_AUDI");
     g_ctx = ctx;
     g_on = !(e && e[0] == '0');
     g_force = e && e[0] == '2';
+    g_number = n && n[0] == '1';
+    g_audi_arrow = a && a[0] == '1';
     fprintf(stderr, "hud: %s\n", !g_on ? "off (CR_HUD=0)"
             : g_force ? "test: our window \"" HUD_ID "\" is made without Audi's as well (CR_HUD=2)"
             : "on where Audi's navigation has a window \"" HUD_ID "\" (head-up display)");
+    if (g_on && g_audi_arrow) fprintf(stderr, "hud: Audi's own arrow during a turn too (CR_HUD_AUDI=1)\n");
+    else if (g_on) fprintf(stderr, "hud: the distance to the turn as a %s\n", g_number ? "number (CR_HUD_NUMBER=1)" : "bar");
     if (g_on && g_force) {
         g_size_ok = 1;
         make_ours("test, no window of Audi's");
@@ -329,6 +341,13 @@ int hud_output_searching(void) {
     return g_on && g_audi == NULL;
 }
 
+void hud_output_set_distance(const char *text, int at_top, float alpha) {
+    strncpy(g_num_text, text ? text : "", sizeof(g_num_text) - 1);
+    g_num_text[sizeof(g_num_text) - 1] = '\0';
+    g_num_top = at_top;
+    g_num_alpha = alpha;
+}
+
 static int g_turns_on = 1;              /* CMD_HUD_TURNS: our turn pictures on the display, or Audi's only */
 
 void hud_output_set_turns(int on) {
@@ -343,7 +362,7 @@ void hud_output_set_turns(int on) {
 void hud_output_post_picture(const unsigned char *rgba, int w, int h) {
     if (!g_on) return;
     if (!g_win && !g_retake) return;
-    if (!g_size_ok || !g_turns_on) { hud_output_mirror(); return; }
+    if (!g_size_ok || !g_turns_on || g_audi_arrow) { hud_output_mirror(); return; }
     g_last_rgba = rgba; g_last_w = w; g_last_h = h;
     if (!g_showing) {
         g_showing = 1;

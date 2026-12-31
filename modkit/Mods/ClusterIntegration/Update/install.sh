@@ -282,6 +282,12 @@ esac
 #                           M = from M metres (20 to 5000), 0 = off. On by
 #                           default where turn_box or hud_navigation is on by
 #                           default (Audi P2711 and P2873 with Audi's navigation)
+#   hud_distance=0|1        with the turn animation, on the head-up display: 0 =
+#                           the bar next to the arrow (the default), 1 = the
+#                           distance as a number ("200 m") instead of it
+#   hud_audi_arrow=0|1      with the turn animation, on the head-up display: 0 =
+#                           the animated arrow (the default), 1 = Audi's own
+#                           arrow; the box in the cockpit keeps the animation
 #   turn_animation_rename=0|1  with the turn animation: Audi's box and head-up
 #                           display windows get names the display manager
 #                           does not take (1, the default); 0 leaves them
@@ -342,7 +348,7 @@ rm -f "$SETTINGS_STAGE"
 if [[ -f "$SETTINGS_SRC" ]]; then
     awk '{ sub(/\r$/, ""); sub(/#.*$/, ""); gsub(/[ \t]/, "") }
          /^$/ { next }
-         /^(carplay_map|turn_box|turn_box_on_map|destination_flag|carplay_turns|carplay_phone|carplay_phone_log|carplay_multitouch|daemon_log|carplay_park_sensors|turn_animation_rename|park_auto_camera|park_reverse_view|cockpit_menu|aa_view_insets|aa_arrival|aa_arrival_line)=[01]$/ { print; next }
+         /^(carplay_map|turn_box|turn_box_on_map|destination_flag|carplay_turns|carplay_phone|carplay_phone_log|carplay_multitouch|daemon_log|carplay_park_sensors|turn_animation_rename|hud_distance|hud_audi_arrow|park_auto_camera|park_reverse_view|cockpit_menu|aa_view_insets|aa_arrival|aa_arrival_line)=[01]$/ { print; next }
          /^hud_navigation=[012]$/ { print; next }
          /^carplay_wired=[012]$/ { print; next }
          /^turn_animation=[0-9]+$/ { print; next }
@@ -1901,6 +1907,53 @@ else
     fi
 fi
 rm -f "$ANIM_STAGE"
+# hud_audi_arrow: which arrow the head-up display shows, the animation's (0,
+# the default) or Audi's own (1). turn_anim.sh hands the marker to the renderer
+# (CR_HUD_AUDI), which then goes on mirroring Audi's window during a turn. It
+# has to keep running for that: Audi's windows carry other names meanwhile.
+HUDAUDI_DST="$CLUSTER_DIR/turn_anim_hudaudi"
+HUDAUDI=0
+if [[ $WANT_ANIM -eq 1 && $ANIM_AS -eq 0 && $WANT_HUD -gt 0 && "${SET_hud_audi_arrow:-0}" == 1 ]]; then
+    if [[ ! -f "$HUDAUDI_DST" ]]; then
+        : > "$HUDAUDI_DST" && note "add $HUDAUDI_DST"
+    fi
+    if [[ -f "$HUDAUDI_DST" ]]; then
+        HUDAUDI=1
+        print "hud arrow:         Audi's own (hud_audi_arrow=1 in settings.txt; active after the next restart)"
+    else
+        print "hud arrow:         WARN $HUDAUDI_DST could not be written, the animation stays"
+    fi
+else
+    [[ -f "$HUDAUDI_DST" ]] && rm -f "$HUDAUDI_DST" && print "hud arrow:         removed $HUDAUDI_DST" && note "remove $HUDAUDI_DST"
+    if [[ "${SET_hud_audi_arrow:-0}" == 1 ]]; then
+        print "hud arrow:         hud_audi_arrow=1 has nothing to do (no animation on the head-up display here)"
+    elif [[ -n "${SET_hud_audi_arrow:-}" ]]; then
+        print "hud arrow:         the animation's (hud_audi_arrow=0 in settings.txt)"
+    fi
+fi
+
+# hud_distance: the distance next to the animation on the head-up display, as
+# a bar (0, the default) or as a number (1). turn_anim.sh hands the marker to
+# the renderer (CR_HUD_NUMBER). The box in the cockpit has both anyway.
+HUDNUM_DST="$CLUSTER_DIR/turn_anim_hudnum"
+if [[ $WANT_ANIM -eq 1 && $ANIM_AS -eq 0 && $WANT_HUD -gt 0 && "${SET_hud_distance:-0}" == 1 ]]; then
+    if [[ ! -f "$HUDNUM_DST" ]]; then
+        : > "$HUDNUM_DST" && note "add $HUDNUM_DST"
+    fi
+    if [[ -f "$HUDNUM_DST" ]]; then
+        print "hud distance:      number (hud_distance=1 in settings.txt; active after the next restart)"
+        [[ $HUDAUDI -eq 1 ]] && print "hud distance:      not seen while hud_audi_arrow=1 (Audi's arrow has a distance of its own)"
+    else
+        print "hud distance:      WARN $HUDNUM_DST could not be written, the bar stays"
+    fi
+else
+    [[ -f "$HUDNUM_DST" ]] && rm -f "$HUDNUM_DST" && print "hud distance:      removed $HUDNUM_DST" && note "remove $HUDNUM_DST"
+    if [[ "${SET_hud_distance:-0}" == 1 ]]; then
+        print "hud distance:      ignored (hud_distance needs turn_animation and hud_navigation, and Audi's own navigation)"
+    elif [[ -n "${SET_hud_distance:-}" ]]; then
+        print "hud distance:      bar (hud_distance=0 in settings.txt)"
+    fi
+fi
 
 # The iPhone's recents and mute for CarPlay calls (checked in the preflight).
 # The dio_manager wrapper preloads carplay_phone.so after altscreen.so

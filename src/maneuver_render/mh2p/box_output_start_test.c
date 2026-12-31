@@ -13,6 +13,9 @@
  * they copied only when they changed? "mirrorplain" has no annotation row that
  * counts Audi's frames. "selfcheck" and "selfcheckown": is display 2 read
  * while our turn is up only where Audi's window could take the box back?
+ * The cases "ours", "audi" and "audicmd" ask which picture the head-up display
+ * gets during a turn: the renderer's, or with CR_HUD_AUDI=1 Audi's, also after
+ * the Java side's CMD_HUD_TURNS "on".
  *
  * Copyright (c) 2026 CrEaK (https://github.com/CrEaK). GPL-3.0-or-later.
  */
@@ -67,7 +70,8 @@ static const struct step nohud[] = {
 static const struct { const char *name; const struct step *s; int hud; } cases[] = {
     { "gap", gap, 1 }, { "hudgap", hudgap, 1 }, { "hudfirst", hudfirst, 1 }, { "silent", silent, 1 },
     { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 }, { "mirror", mirror, 1 },
-    { "mirrorplain", mirror, 1 }, { "selfcheck", mirror, 1 }, { "selfcheckown", own, 1 } };
+    { "mirrorplain", mirror, 1 }, { "selfcheck", mirror, 1 }, { "selfcheckown", own, 1 },
+    { "ours", mirror, 1 }, { "audi", mirror, 1 }, { "audicmd", mirror, 1 } };
 
 static const struct step *g_steps;
 static int g_next = 0;
@@ -305,11 +309,13 @@ static int mirror_case(int plain) {
 int main(int argc, char **argv) {
     screen_context_t ctx;
     unsigned i;
-    int box, hud;
+    int box, hud, turn;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
         if (argc > 1 && !strcmp(argv[1], cases[i].name)) break;
     if (i == sizeof(cases) / sizeof(cases[0])) return 2;
     setenv("CR_BOX_DUMP_DIR", "/nonexistent", 1);
+    turn = !strcmp(cases[i].name, "ours") ? 1 : !strncmp(cases[i].name, "audi", 4) ? 2 : 0;
+    setenv("CR_HUD_AUDI", turn == 2 ? "1" : "0", 1);
     g_steps = cases[i].s;
     g_t0 = now();
     screen_create_context(&ctx, SCREEN_APPLICATION_CONTEXT);
@@ -332,5 +338,27 @@ int main(int argc, char **argv) {
     hud = !hud_output_searching();
     printf("%s %s: box window %s, head-up display's %s\n", box && hud == cases[i].hud ? "PASS" : "FAIL", cases[i].name,
            box ? "found" : "not found", hud ? "found" : "not found");
+    if (turn && box && hud) {
+        /* Audi's picture is one grey, another one half way through the turn; ours is white. What does the display hold? */
+        static unsigned char pic[294 * 265 * 4];
+        struct _screen_buffer *audi = &g_w[1].buf[0];
+        const unsigned char *shown;
+        int k, white = 0, first = 0, second = 0, x;
+        memset(pic, 255, sizeof(pic));
+        if (!strcmp(cases[i].name, "audicmd")) { hud_output_set_turns(0); hud_output_set_turns(1); }
+        for (k = 0; k < 12; k++) {
+            if (k == 0 || k == 6) memset(audi->p, k ? 90 : 40, (size_t)audi->stride * (size_t)audi->h);
+            hud_output_post_picture(pic, 294, 265);
+            nap(60);
+            shown = g_posted[1]->buf[0].p + (size_t)g_posted[1]->buf[0].stride * 100;
+            for (x = 0; x < 210; x++) if (shown[x * 4] == 255) { white++; break; }
+            first += k < 6 && shown[400] == 40;
+            second += k >= 6 && shown[400] == 90;
+        }
+        k = turn == 2 ? white == 0 && first >= 5 && second >= 5 : white == 12 && first + second == 0;
+        printf("%s %s: during a turn of 12 looks ours %d, Audi's %d, Audi's next picture %d\n", k ? "PASS" : "FAIL",
+               cases[i].name, white, first, second);
+        if (!k) return 1;
+    }
     return !(box && hud == cases[i].hud);
 }

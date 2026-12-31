@@ -998,6 +998,12 @@ int main(int argc, char **argv) {
             if (got_screenshot)
                 save_screenshot(fb_w, fb_h, screenshot_label);
 
+#ifdef PLATFORM_MH2P
+            hud_output_set_distance(g_cleared ? "" : g_text.s,
+                (g_lane_guidance.showing && g_lane_guidance.count > 0)
+                    || cr_lane_panel_animating(g_lane_panel, progress_now),
+                render_get_global_alpha());
+#endif
             watch_stage(WATCH_SWAP);
             int swap_ok = platform_swap();
             watch_stage(WATCH_IDLE);
