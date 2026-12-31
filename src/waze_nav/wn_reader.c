@@ -1672,6 +1672,16 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
     }
     if (total < 100) return WN_NO_CARD;
     for (i = 0, level = 0; i < 256; i++) if (hist[i] > hist[level]) level = i;
+    /* glass over a bright road is of many greys, each of fewer pixels than the writing's one white: then nine neighbours count
+     * together. A white card stays white */
+    if (light == EVEN && level > 250) {
+        int sum = 0, most = 0, at = level;
+        for (i = 0; i < 256; i++) {
+            sum += hist[i] - (i >= 9 ? hist[i - 9] : 0);
+            if (sum > most) { most = sum; at = i; }
+        }
+        for (i = at >= 8 ? at - 8 : 0, level = i; i <= at; i++) if (hist[i] > hist[level]) level = i;
+    }
     s.bg = level;
     out->light = light == EVEN ? level > 127 : light;
     /* the ink's level: the strongest contrast that at least 0.4 % of the card has */

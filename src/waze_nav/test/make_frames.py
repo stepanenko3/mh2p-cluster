@@ -254,10 +254,9 @@ def night(rnd, font, name, angle, num, unit, high):
         d.line([(rnd.randint(-50, W + 50), rnd.randint(-50, H + 50)) for _ in range(rnd.randint(2, 4))], fill=rnd.choice((33, 40, 74)), width=rnd.randint(3, 22), joint="curve")
     cw, ch = 328, 248 if high else 74
     x, y = rnd.randint(40, W - cw - 40), rnd.randint(40, H - ch - 40)
-    if high:                                    # blocks of houses around it: their straight ends are not the card's
-        for _ in range(5):
-            bx, by = x + rnd.choice((-70, -50, -30, cw + 8)), y + rnd.randint(-40, ch - 40)
-            d.rectangle((bx - 40, by, bx + 24, by + rnd.randint(40, 160)), fill=rnd.choice((33, 40, 78, 82)))
+    if high:                                    # lighter land, and a block as grey as the card beside its upper edge: a sharp corner that is not the card's
+        d.rectangle((x - 60, y - 60, x + cw + 60, y + ch + 60), fill=rnd.randint(78, 84))
+        d.rectangle((x - rnd.randint(20, 40), y, x + 40, y + rnd.randint(90, 200)), fill=rnd.randint(44, 56))
     gx = x + rnd.randint(68, 118)
     if not high:                                # the route, striped as on a bridge
         for k in range(-60, ch + 60, 9): d.line((gx + k * .12 - 9, y + k, gx + k * .12 + 9, y + k), fill=230, width=6)
