@@ -144,7 +144,7 @@ static int g_build_ok = -1;
 static pthread_once_t g_build_once = PTHREAD_ONCE_INIT;
 
 /* For the session log, which reaches the SD card (testers have no shell): */
-#define HOOK_BUILD    "2026-12-25 dev37"
+#define HOOK_BUILD    "2026-12-31 dev37+"
 
 static long sym_delta(const char *a, const char *b) {
     void *pa = dlsym(RTLD_DEFAULT, a), *pb = dlsym(RTLD_DEFAULT, b);
@@ -177,22 +177,92 @@ static void check_build(void) {
  * ModKit log folder, capped at 64 KB (older lines move to .old). */
 #define SESSION_LOG   "/mnt/ota/modkit/Logs/altscreen-sessions.log"
 
-static void slog(const char *fmt, ...) {
+/* The log is on the unit's flash, and most lines come from the thread that
+ * receives the picture: a write that the flash holds up held up the map. So a
+ * line is only put into a queue here and a thread of its own writes it. The
+ * lines keep their time and order; a full queue drops the new line and the
+ * next one that fits says how many. At the end of dio_manager, which comes
+ * with every CarPlay disconnect, what is left is written first, for at most
+ * half a second. */
+#define SLOG_LINES    32
+#define SLOG_LEN      640
+static pthread_mutex_t g_slog_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_slog_cond = PTHREAD_COND_INITIALIZER;
+static char g_slog[SLOG_LINES][SLOG_LEN];
+static int g_slog_head, g_slog_n;       /* the line being written stays counted until it is in the file */
+static int g_slog_thread;               /* 1 running, -1 could not be started */
+static unsigned long g_slog_lost;
+
+static void slog_write(const char *line) {
     struct stat st;
-    struct timespec ts;
-    va_list ap;
     FILE *f;
     if (stat(SESSION_LOG, &st) == 0 && st.st_size > 64 * 1024)
         rename(SESSION_LOG, SESSION_LOG ".old");
     f = fopen(SESSION_LOG, "a");
     if (!f) return;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    fprintf(f, "%6ld s  ", (long)ts.tv_sec);
-    va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
-    va_end(ap);
-    fputc('\n', f);
+    fputs(line, f);
     fclose(f);
+}
+
+static void *slog_main(void *arg) {
+    pthread_mutex_lock(&g_slog_mtx);
+    for (;;) {
+        while (!g_slog_n) pthread_cond_wait(&g_slog_cond, &g_slog_mtx);
+        pthread_mutex_unlock(&g_slog_mtx);
+        slog_write(g_slog[g_slog_head]);        /* nobody touches it while it is counted */
+        pthread_mutex_lock(&g_slog_mtx);
+        g_slog_head = (g_slog_head + 1) % SLOG_LINES;
+        g_slog_n--;
+    }
+    return arg;
+}
+
+static void slog(const char *fmt, ...) {
+    char line[SLOG_LEN];
+    struct timespec ts;
+    va_list ap;
+    int n, m;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    n = snprintf(line, sizeof(line), "%6ld s  ", (long)ts.tv_sec);
+    va_start(ap, fmt);
+    m = vsnprintf(line + n, sizeof(line) - n - 1, fmt, ap);
+    va_end(ap);
+    n = m < 0 ? n : n + m > SLOG_LEN - 2 ? SLOG_LEN - 2 : n + m;
+    line[n] = '\n';
+    line[n + 1] = 0;
+    pthread_mutex_lock(&g_slog_mtx);
+    if (!g_slog_thread) {
+        pthread_t t;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        g_slog_thread = pthread_create(&t, &at, slog_main, NULL) == 0 ? 1 : -1;
+        pthread_attr_destroy(&at);
+    }
+    if (g_slog_thread < 0) {
+        slog_write(line);
+    } else if (g_slog_n + (g_slog_lost ? 1 : 0) >= SLOG_LINES) {
+        g_slog_lost++;
+    } else {
+        if (g_slog_lost) {
+            snprintf(g_slog[(g_slog_head + g_slog_n++) % SLOG_LINES], SLOG_LEN,
+                     "%6ld s  (%lu lines left out, the log was busy)\n", (long)ts.tv_sec, g_slog_lost);
+            g_slog_lost = 0;
+        }
+        memcpy(g_slog[(g_slog_head + g_slog_n++) % SLOG_LINES], line, n + 2);
+        pthread_cond_signal(&g_slog_cond);
+    }
+    pthread_mutex_unlock(&g_slog_mtx);
+}
+
+__attribute__((destructor)) static void slog_flush(void) {
+    int i, left = 1;
+    for (i = 0; i < 50 && left; i++) {
+        pthread_mutex_lock(&g_slog_mtx);
+        left = g_slog_n;
+        pthread_mutex_unlock(&g_slog_mtx);
+        if (left) usleep(10000);
+    }
 }
 
 /* Present while decoded frames reach the cluster daemon. The mod's
@@ -1782,10 +1852,10 @@ static int scan_access_unit(const uint8_t *b, uint32_t n, int ls) {
     uint32_t pos = 0, len;
     int i, types = 0;
     while (pos < n) {
-        if (pos + (uint32_t)ls > n) return -1;
+        if ((uint32_t)ls > n - pos) return -1;
         for (len = 0, i = 0; i < ls; i++) len = (len << 8) | b[pos + i];
         pos += (uint32_t)ls;
-        if (len == 0 || pos + len > n) return -1;
+        if (len == 0 || len > n - pos) return -1;     /* pos + len can overflow */
         types |= 1 << (b[pos] & 0x1f);
         pos += len;
     }
@@ -1812,6 +1882,19 @@ static void hexline(char *dst, size_t cap, const uint8_t *p, uint32_t n) {
     uint32_t i;
     dst[0] = 0;
     for (i = 0; i < n && (i + 1) * 2 < cap; i++) snprintf(dst + i * 2, cap - i * 2, "%02x", p[i]);
+}
+
+/* The end of a stream takes its marks away, unless the next SETUP has already
+ * put another receiver in its place: a stopped receiver notices that up to
+ * 100 ms later, and the flag it removed then was the new stream's, which sets
+ * it once only. */
+static void stream_over(receiver_t *rx) {
+    pthread_mutex_lock(&g_mtx);
+    if (!g_rx || g_rx == rx) {
+        ring_active(0);
+        video_flag(0);
+    }
+    pthread_mutex_unlock(&g_mtx);
 }
 
 static void receive(receiver_t *rx, int fd) {
@@ -1890,6 +1973,7 @@ static void receive(receiver_t *rx, int fd) {
             plog("stream ended inside a body (opcode %u size %u)", op, size);
             break;
         }
+        if (rx->stop) break;                  /* the ring is the next stream's */
 
         if (op == 1) {                        /* codec config, not encrypted */
             float w = 0, h = 0;
@@ -2057,8 +2141,7 @@ static void receive(receiver_t *rx, int fd) {
     }
     if (!rx->paired) ap.aes_final(ctx);
 done:
-    ring_active(0);
-    video_flag(0);
+    stream_over(rx);
     plog("receiver summary: %lu frames, %lu IDR, %lu bad, %lu auth failed, %lu other, "
          "%lu ring wraps at a keyframe, %lu without",
          frames, idr, bad, authfail, other, g_ring_keyed, g_ring_wraps);
@@ -2202,6 +2285,7 @@ static int alt_setup(void *session, void *desc, void *resp) {
         goto fail;
     }
     g_rx = rx;
+    video_flag(0);                      /* the last stream's, if its receiver still runs (stream_over) */
     pthread_mutex_unlock(&g_mtx);
     pthread_attr_destroy(&at);
 
