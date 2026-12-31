@@ -21,6 +21,9 @@
  * head-up display stay black until Audi's window is empty, for a limited time,
  * and show the next turn, the phone's and Audi's guidance at once?
  *
+ * "exitring": Audi shows a distance alone while waze_nav says a roundabout's
+ * exit by its number. Is there a ring beside it then, and never otherwise?
+ *
  * Copyright (c) 2026 CrEaK (https://github.com/CrEaK). GPL-3.0-or-later.
  */
 #include <stdio.h>
@@ -76,7 +79,7 @@ static const struct { const char *name; const struct step *s; int hud; } cases[]
     { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 }, { "mirror", mirror, 1 },
     { "mirrorplain", mirror, 1 }, { "selfcheck", mirror, 1 }, { "selfcheckown", own, 1 },
     { "ours", mirror, 1 }, { "audi", mirror, 1 }, { "audicmd", mirror, 1 },
-    { "guideend", mirror, 1 } };
+    { "guideend", mirror, 1 }, { "exitring", mirror, 1 } };
 
 static const struct step *g_steps;
 static int g_next = 0;
@@ -390,6 +393,64 @@ static int guide_end_case(void) {
     return bad;
 }
 
+#define REC(type, junction, road) "@waze_nav\nwaze_nav:n:1\nsession_active:b:true\nsource_supports_rg:n:1\nroute_state:n:1\n" \
+    "dist_to_maneuver:n:850\nslot_count:n:1\ncurrent_slot:n:0\nslot_0_type:n:" type "\nslot_0_iap_idx:n:1001\n" \
+    "slot_0_driving_side:n:0\nslot_0_junction_type:n:" junction "\nslot_0_exit_angle:n:0\n" road \
+    "lane_active:b:false\ndistance_remaining:n:0\ntime_remaining:n:0\n\n\n"
+static const char *g_state = "out/box_output_start_test_state";
+static void state(const char *text) {
+    FILE *f = fopen(g_state, "w");
+    if (f) { fputs(text, f); fclose(f); }
+}
+static int ring_shows(void) {                   /* anything left of Audi's distance */
+    int x, y;
+    if (!g_posted[1]) return -1;
+    for (y = 90; y < 170; y++) for (x = 0; x < 100; x++) if (hud_shows(x, y, 255)) return 1;
+    return 0;
+}
+static int exit_ring_case(void) {
+    static const struct { const char *what, *text; } NO[] = {
+        { "a turn", REC("1", "0", "") }, { "straight on", REC("3", "0", "") }, { "a ring with its angle", REC("28", "1", "") },
+        { "no number", REC("3", "1", "slot_0_road:s:Exit \n") }, { "a street", REC("3", "1", "slot_0_road:s:Exit 2a\n") },
+        { "a number too high", REC("3", "1", "slot_0_road:s:Exit 20\n") }, { "nothing", "" },
+        { "half a record", "@waze_nav\nwaze_nav:n:1\nsource_supports_rg:n:1\nslot_0_type:n:3\nslot_0_junction_type:n:1\nslot_0_road:s:Exit 2\n" },
+        { "the phone's record", "session_active:b:true\nsource_supports_rg:n:1\nslot_0_type:n:3\nslot_0_junction_type:n:1\nslot_0_road:s:Exit 2\ntime_remaining:n:0\n" } };
+    int bad = 0;
+    unsigned i;
+#undef CHECK
+#define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL exitring: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+    guide("1");
+    state("");
+    turn_for(0.5, mirrors);
+    audi_draws(0, 60, 100, 150);
+    turn_for(0.3, mirrors);
+    CHECK(hud_shows(100, 150, 60) && ring_shows() == 0, "a ring without waze_nav's record");
+    state(REC("3", "1", "slot_0_road:s:Exit 2\n"));
+    turn_for(0.4, mirrors);
+    CHECK(hud_shows(100, 150, 60) && ring_shows() == 1, "no ring beside Audi's distance");
+    for (i = 0; i < sizeof(NO) / sizeof(NO[0]); i++) {
+        state(NO[i].text);
+        turn_for(0.4, mirrors);
+        CHECK(hud_shows(100, 150, 60) && ring_shows() == 0, "a ring for %s", NO[i].what);
+        state(REC("3", "1", "slot_0_road:s:Exit 12\n"));
+        turn_for(0.4, mirrors);
+        CHECK(ring_shows() == 1, "no ring again after %s", NO[i].what);
+    }
+    guide("0");                                 /* Audi's own route: its picture as it is */
+    turn_for(0.4, mirrors);
+    CHECK(hud_shows(100, 150, 60) && ring_shows() == 0, "a ring while Audi guides");
+    guide("1"); turn_for(0.4, mirrors);
+    CHECK(ring_shows() == 1, "no ring once the phone guides again");
+    hud_output_set_turns(0); turn_for(0.4, mirrors);
+    CHECK(ring_shows() == 0, "a ring though the menu asks for Audi's picture only");
+    hud_output_set_turns(1); turn_for(0.4, mirrors);
+    CHECK(ring_shows() == 1, "no ring after the menu's change back");
+    guide(NULL); turn_for(0.2, mirrors);
+    CHECK(ring_shows() == 0 && !hud_shows(100, 150, 60), "not black at the phone's end");
+    remove(g_state);
+    return bad;
+}
+
 int main(int argc, char **argv) {
     screen_context_t ctx;
     unsigned i;
@@ -401,7 +462,9 @@ int main(int argc, char **argv) {
     turn = !strcmp(cases[i].name, "ours") ? 1 : !strncmp(cases[i].name, "audi", 4) ? 2 : 0;
     setenv("CR_HUD_AUDI", turn == 2 ? "1" : "0", 1);
     g_guide = "out/box_output_start_test_guide";
-    setenv("CR_GUIDE_FILE", !strcmp(argv[1], "guideend") ? g_guide : "/nonexistent", 1);
+    setenv("CR_GUIDE_FILE", !strcmp(argv[1], "guideend") || !strcmp(argv[1], "exitring") ? g_guide : "/nonexistent", 1);
+    setenv("CR_STATE_FILE", g_state, 1);
+    if (!strcmp(argv[1], "exitring")) g_guide = "out/box_output_start_test_guide2", setenv("CR_GUIDE_FILE", g_guide, 1);
     g_steps = cases[i].s;
     g_t0 = now();
     screen_create_context(&ctx, SCREEN_APPLICATION_CONTEXT);
@@ -422,6 +485,11 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "guideend")) {
         int bad = guide_end_case();
         if (!bad) printf("PASS guideend\n");
+        return bad != 0;
+    }
+    if (!strcmp(argv[1], "exitring")) {
+        int bad = exit_ring_case();
+        if (!bad) printf("PASS exitring\n");
         return bad != 0;
     }
     while (now() - g_t0 < 3.5) { mirrors(); nap(30); }

@@ -43,4 +43,9 @@ void hud_compose_number(unsigned char *dst, int stride,
                         const unsigned char *rgba, int w, int h,
                         const char *text, int at_top, float alpha);
 
+/* Audi's picture is in dst: a closed ring with the number n in it, where Audi has its small arrow far from a
+ * turn, left of the distance (above it when there is no room). It says no direction. Nothing is drawn, and 0
+ * returned, when the picture holds more than a line of text, so that no arrow ever has the ring beside it. */
+int hud_compose_ring(unsigned char *dst, int stride, int n);
+
 #endif

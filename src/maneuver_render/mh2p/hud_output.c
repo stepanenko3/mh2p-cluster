@@ -38,6 +38,7 @@
 
 #include "box_output.h"
 #include "guide_end.h"
+#include "exit_ring.h"
 #include "hud_compose.h"
 #include "hud_output.h"
 #include "log_stamp.h"
@@ -72,6 +73,8 @@ static double g_last_mirror = 0.0;
 static mirror_gate_t g_gate;            /* what of Audi's our window holds a copy of */
 static guide_end_t g_end;               /* the phone stopped guiding: Audi's picture is held back */
 static int g_held = 0;                  /* the log says so */
+static int g_ring = 0;                  /* the exit's number for the ring beside Audi's distance; 0: none */
+static double g_ring_at = 0.0;
 static unsigned g_read_failures = 0, g_mirrors = 0, g_pictures = 0;
 static const unsigned char *g_last_rgba = NULL;
 static int g_last_w = 0, g_last_h = 0;
@@ -175,6 +178,21 @@ static void fill_picture(unsigned char *bp, int stride) {
 static void fill_mirror(unsigned char *bp, int stride) {
     int y, n = (g_psize[0] < HUD_W ? g_psize[0] : HUD_W) * 4;
     if (g_psize[0] < HUD_W || g_psize[1] < HUD_H) hud_compose_blank(bp, stride);
+    if (g_ring) {               /* put together in our own memory: a window's is slow to read */
+        static unsigned char pic[HUD_W * HUD_H * 4];
+        static int said = 0;
+        hud_compose_blank(pic, HUD_W * 4);
+        for (y = 0; y < HUD_H && y < g_psize[1]; y++)
+            memcpy(pic + (size_t)y * HUD_W * 4, g_pp + (size_t)y * g_pstride, (size_t)n);
+        y = hud_compose_ring(pic, HUD_W * 4, g_ring) ? g_ring : -g_ring;
+        if (y != said)
+            fprintf(stderr, "%s hud: a roundabout, exit %d: %s\n", log_stamp(), g_ring,
+                    y > 0 ? "ring beside Audi's distance" : "no ring, Audi's picture is more than a line of text");
+        said = y;
+        for (y = 0; y < HUD_H; y++)
+            memcpy(bp + (size_t)y * stride, pic + (size_t)y * HUD_W * 4, (size_t)HUD_W * 4);
+        return;
+    }
     for (y = 0; y < HUD_H && y < g_psize[1]; y++)
         memcpy(bp + (size_t)y * stride, g_pp + (size_t)y * g_pstride, (size_t)n);
 }
@@ -415,6 +433,12 @@ void hud_output_mirror(void) {
             if (g_held) fprintf(stderr, "%s hud: Audi's picture again\n", log_stamp());
             g_held = 0;
             g_blank_posted = 0;
+            if (t - g_ring_at >= 0.2) {
+                int ring = g_end.phone && g_turns_on && !g_audi_arrow ? exit_ring_read() : 0;
+                g_ring_at = t;
+                if (ring != g_ring) g_gate.have = 0;
+                g_ring = ring;
+            }
             if (!mirror_due(&g_gate, mirror_key(g_pp, g_pstride, px, 0, rows, MIRROR_ROW_STEP), t)) return;
             if (post(fill_mirror) != 0) g_gate.have = 0;
             else if (g_mirrors++ == 0)

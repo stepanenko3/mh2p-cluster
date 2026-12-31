@@ -3,6 +3,8 @@
  *
  * Copyright (c) 2026 CrEaK (https://github.com/CrEaK). GPL-3.0-or-later.
  */
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "hud_compose.h"
@@ -174,4 +176,65 @@ void hud_compose_number(unsigned char *dst, int stride, const unsigned char *rgb
     draw_text(dst, stride, text, num, x, base, k, alpha);
     if (num < len)
         draw_text(dst, stride, text + num + 1, len - num - 1, x + text_width(text, num, k) + gap, base, uk, alpha);
+}
+
+/* ---- a roundabout with the exit's number only (exit_ring.h) ---- */
+
+#define RING_D      46      /* outer diameter, about Audi's small arrow (51 rows) */
+#define RING_T      4.5f    /* its line */
+#define RING_GAP    8       /* to the distance */
+#define RING_X      24      /* its left edge while there is no distance */
+#define RING_BOTTOM (HUD_PIC_Y + HUD_PIC_H)
+#define RING_LINE_H 40      /* a line of text is lower than this, Audi's arrow higher */
+#define RING_DARK   24      /* darker than this is no part of Audi's picture */
+
+int hud_compose_ring(unsigned char *dst, int stride, int n) {
+    int x, y, x0 = HUD_W, y0 = HUD_H, x1 = -1, y1 = -1, left, top;
+    float cx, cy, r = RING_D / 2.0f, k, cap;
+    char s[8];
+    if (n < 1 || n > 99) return 0;
+    for (y = 0; y < HUD_H; y++) {
+        const unsigned char *p = dst + (size_t)y * stride;
+        for (x = 0; x < HUD_W; x++, p += 4)
+            if (p[0] > RING_DARK || p[1] > RING_DARK || p[2] > RING_DARK) {
+                if (x < x0) x0 = x;
+                if (x > x1) x1 = x;
+                if (y < y0) y0 = y;
+                if (y > y1) y1 = y;
+            }
+    }
+    if (x1 < 0) {
+        left = RING_X;
+        top = RING_BOTTOM - RING_D;
+    } else {
+        if (y1 - y0 + 1 >= RING_LINE_H) return 0;
+        left = x0 - RING_GAP - RING_D;
+        top = (y0 + y1 + 1 - RING_D) / 2;
+        if (top + RING_D > RING_BOTTOM) top = RING_BOTTOM - RING_D;
+        if (left < 0) {
+            left = x0;
+            top = y0 - RING_GAP - RING_D;
+        }
+        if (top < 0 || left + RING_D > HUD_W) return 0;
+    }
+    cx = left + r;
+    cy = top + r;
+    for (y = top; y < top + RING_D; y++)
+        for (x = left; x < left + RING_D; x++) {
+            float dx = x + 0.5f - cx, dy = y + 0.5f - cy, d = sqrtf(dx * dx + dy * dy), a = r - d, in = d - (r - RING_T);
+            unsigned char *q = dst + (size_t)y * stride + (size_t)x * 4, v;
+            if (in < a) a = in;
+            a += 0.5f;
+            if (a <= 0.0f) continue;
+            v = (unsigned char)(255.0f * (a > 1.0f ? 1.0f : a) + 0.5f);
+            if (q[0] < v) q[0] = v;
+            if (q[1] < v) q[1] = v;
+            if (q[2] < v) q[2] = v;
+            q[3] = 255;
+        }
+    snprintf(s, sizeof(s), "%d", n);
+    cap = n < 10 ? 21.0f : 17.0f;
+    k = cap / FONT_GLYPHS['H' - FONT_FIRST].top;
+    draw_text(dst, stride, s, (int)strlen(s), cx - text_width(s, (int)strlen(s), k) / 2.0f, cy + cap / 2.0f, k, 1.0f);
+    return 1;
 }

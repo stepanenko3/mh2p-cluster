@@ -115,6 +115,47 @@ static void picture(const char *name, const unsigned char *rgba, int w, int h, i
     free(none);
 }
 
+/* Audi's distance alone, somewhere in the window, and the ring for exit n beside it. */
+static void rings(const char *out) {
+    static const struct { const char *name; int x0, y0, x1, y1, ring; } P[] = {   /* a block where Audi's picture is */
+        { "far", 74, 144, 162, 166, 1 }, { "long", 62, 144, 164, 168, 1 }, { "right", 150, 144, 208, 166, 1 },
+        { "left", 5, 144, 90, 166, 1 }, { "nothing", 0, 0, -1, -1, 1 }, { "arrow", 39, 118, 164, 168, 0 },
+        { "left, at the top", 5, 20, 90, 42, 0 }, { "wide", 1, 35, 209, 168, 0 } };
+    int i, n, x, y, x0, y0, x1, y1;
+    char d[80], f[16];
+    for (i = 0; i < (int)(sizeof(P) / sizeof(P[0])); i++)
+        for (n = 1; n <= 19; n++) {
+            int touch = 0, got;
+            snprintf(d, sizeof(d), "%s, exit %d", P[i].name, n);
+            hud_compose_blank(a, STRIDE);
+            for (y = P[i].y0; y <= P[i].y1; y++) memset(a + (size_t)y * STRIDE + (size_t)P[i].x0 * 4, 200, (size_t)(P[i].x1 - P[i].x0 + 1) * 4);
+            memcpy(b, a, sizeof(b));
+            got = hud_compose_ring(b, STRIDE, n);
+            check(got == P[i].ring, "ring or no ring:", d);
+            for (y = P[i].y0; y <= P[i].y1; y++) touch += memcmp(a + (size_t)y * STRIDE + (size_t)P[i].x0 * 4,
+                b + (size_t)y * STRIDE + (size_t)P[i].x0 * 4, (size_t)(P[i].x1 - P[i].x0 + 1) * 4) != 0;
+            check(touch == 0, "the ring covers Audi's picture:", d);
+            if (!P[i].ring) { check(memcmp(a, b, sizeof(b)) == 0, "something drawn:", d); continue; }
+            for (y = 0; y < HUD_H; y++) for (x = 0; x < HUD_W; x++)
+                for (touch = 0; touch < 4; touch++) c[(size_t)y * STRIDE + (size_t)x * 4 + touch] =
+                    b[(size_t)y * STRIDE + (size_t)x * 4 + touch] ^ a[(size_t)y * STRIDE + (size_t)x * 4 + touch];
+            bounds(c, 60, &x0, &y0, &x1, &y1);
+            check(x1 - x0 >= 43 && x1 - x0 <= 46 && y1 - y0 >= 43 && y1 - y0 <= 46, "not a whole circle:", d);
+            check(y1 < HUD_PIC_Y + HUD_PIC_H, "below the picture's place:", d);
+            check(lum(b, (x0 + x1) / 2, y0 + 2) > 200 && lum(b, x0 + 2, (y0 + y1) / 2) > 200, "no line:", d);
+            for (touch = 0, y = y0 + 8; y < y1 - 8; y++) for (x = x0 + 8; x < x1 - 8; x++) touch += lum(b, x, y) > 128;
+            check(touch > 30, "no number:", d);
+            for (touch = 0, y = y0 + 6; y < y1 - 5; y++) for (x = x0 + 6; x < x1 - 5; x++) {
+                float dx = x - (x0 + x1) / 2.0f, dy = y - (y0 + y1) / 2.0f, r = dx * dx + dy * dy;
+                if (r > 15.5f * 15.5f && r < 17.0f * 17.0f) touch += lum(b, x, y) > 60;
+            }
+            check(touch == 0, "the number touches the ring:", d);
+            snprintf(f, sizeof(f), "%d", n);
+            if (out && i == 0) save(out, "ring", f);
+        }
+    check(!hud_compose_ring(b, STRIDE, 0) && !hud_compose_ring(b, STRIDE, 100), "a ring for no exit", "");
+}
+
 int main(int argc, char **argv) {
     const char *out = NULL;
     int i, x, y, w = 294, h = 265, pictures = 0;
@@ -158,6 +199,7 @@ int main(int argc, char **argv) {
         pictures++;
         free(p);
     }
+    rings(out);
     printf("hud_compose: %d checks, %d pictures, %d failed\n", checks, pictures, fails);
     return fails != 0;
 }
