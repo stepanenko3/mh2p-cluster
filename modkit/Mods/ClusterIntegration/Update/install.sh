@@ -1017,8 +1017,18 @@ for proc in cluster gal gal.real dio_manager dio_manager.real maneuver_render; d
 done
 print ""
 
-# cmp first; if identical skip. Otherwise backup any existing DST and copy.
+# cmp first; if identical skip. Otherwise backup any existing DST and put SRC
+# there in one step (put_staged): a copy that fails or comes out short leaves
+# the file that was there. FILES_FAILED collects what did not go in, for the
+# end of the log.
+FILES_FAILED=""
 install_file() {
+    install_file_do "$1" "$2"
+    irc=$?
+    [[ $irc -ge 2 ]] && FILES_FAILED="$FILES_FAILED ${2##*/}"
+    return $irc
+}
+install_file_do() {
     src="$1"; dst="$2"
     if [[ ! -f "$src" ]]; then
         print "missing source:    $src"
@@ -1040,16 +1050,16 @@ install_file() {
         [[ $vrc -eq 2 ]] && print "backup verified:   by size only (no content comparison tool on this unit)"
         [[ $vrc -eq 0 && "$FILE_CMP" == wc ]] && print "backup verified:   by size, line and word counts (no checksum tool on this unit)"
         print "backup target:     $dst -> $bk"
-        note "replace $dst backup=$bk"
     else
-        note "add $dst"
+        bk=""
     fi
-    cp -p "$src" "$dst" || { print -u2 "ERROR: copy failed: $src -> $dst"; return 3; }
+    put_staged "$src" "$dst" keep || { print -u2 "ERROR: copy failed: $src -> $dst (is /mnt/app full?); what was there is untouched"; return 3; }
+    if [[ -n "$bk" ]]; then note "replace $dst backup=$bk"; else note "add $dst"; fi
     print "install:           $dst"
 }
 
-# put_staged SRC DST text|file: DST gets SRC's content in one step. The copy
-# is made next to DST as DST.new, made executable and compared with SRC (line
+# put_staged SRC DST text|file|keep: DST gets SRC's content in one step. The copy
+# is made next to DST as DST.new, made executable (not with keep) and compared with SRC (line
 # by line for a script, with the unit's comparison for a program); only then
 # it is renamed over DST. Both names are in one folder, so the rename swaps
 # the name at once: DST is the old file or the new one, never missing and
@@ -1057,7 +1067,7 @@ install_file() {
 put_staged() {
     typeset vrc
     rm -f "$2.new" 2>/dev/null
-    if ! cp -p "$1" "$2.new" 2>/dev/null || ! chmod 755 "$2.new" 2>/dev/null; then
+    if ! cp -p "$1" "$2.new" 2>/dev/null || { [[ "$3" != keep ]] && ! chmod 755 "$2.new" 2>/dev/null; }; then
         rm -f "$2.new" 2>/dev/null
         return 1
     fi
@@ -1522,7 +1532,7 @@ else
     fi
 fi
 
-# Audi defaults for the Android Auto map video. The cluster entry built into
+# Audi defaults for the Android Auto map video and the log. The cluster entry built into
 # gal_cluster.so (modkit/template/template.txt) lays the phone's UI out for a
 # 1920x1080 frame of which the cockpit shows the centre rows, so the daemon
 # has to fill and the hook has to ask the phone for 1080 (gal env below).
@@ -1530,7 +1540,10 @@ fi
 # right edge (seen on an A6 C8; an e-tron owner had set these by hand).
 # config_overrides.txt is applied after this and wins.
 if [[ "$OEM" == "AU" ]]; then
-    for kv in 'gal_h264.codecRes=1080' 'gal_h264.mode="fill"' 'gal_h264.panY=0.0'; do
+    # cluster.log: the release writes every line twice, the second time as a
+    # hashed copy, up to 50 MB each. Without a writable card both are in /tmp,
+    # which is memory. One log of 5 MB is enough for a report.
+    for kv in 'gal_h264.codecRes=1080' 'gal_h264.mode="fill"' 'gal_h264.panY=0.0' 'enableFileHashing=false' 'logFileSize=5'; do
         if apply_override "${kv%%=*}" "${kv#*=}"; then
             print "audi default:      ${kv%%=*} = ${kv#*=}"
             note "override $CLUSTER_DIR/cluster_config.json $kv (audi default)"
@@ -2470,6 +2483,12 @@ fi
 if [[ -n "$INSTALL_FAILED" ]]; then
     print -u2 "ERROR: install incomplete, the wrapper is not in place for:$INSTALL_FAILED (the ERROR lines above say why)."
     print -u2 "       For each name the unit runs what was at $APPS_DIR/NAME before this run; the rest of the mod is installed."
+fi
+if [[ -n "$FILES_FAILED" ]]; then
+    print -u2 "ERROR: install incomplete, not installed:$FILES_FAILED (the ERROR lines above say why)."
+    print -u2 "       The unit keeps the version of these files it had before this run, or none. Run the card again."
+fi
+if [[ -n "$INSTALL_FAILED$FILES_FAILED" ]]; then
     print "Done, with errors."
     exit 5
 fi

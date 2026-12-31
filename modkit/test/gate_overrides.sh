@@ -32,6 +32,7 @@ res("valid JSON after overrides", True)
 res("forceRHD true (comment stripped)", new["config"]["forceRHD"] is True)
 res("imperialSmallUnit yards (CRLF stripped)", new["config"]["imperialSmallUnit"]=="yards")
 res("logFileSize 25", new["config"]["logFileSize"]==25)
+res("audi default: no second, hashed cluster.log", new["config"]["enableFileHashing"] is False)
 res("heartbeatInterval unchanged (bad value)", new["config"]["heartbeatInterval"]==old["config"]["heartbeatInterval"])
 g=dict(old["config"]["gal_h264"]); g.update({"codecRes":1080,"mode":"fill","panY":0.0})
 res("nested mirror untouched, gal_h264 = shipped + Audi defaults (1080, fill, panY 0)", new["config"]["mirror"]==old["config"]["mirror"] and new["config"]["gal_h264"]==g)
@@ -191,6 +192,18 @@ echo garbage > /tmp/carplay_wired_fails; mksh $DM 2>/dev/null | grep -q "PRELOAD
 wclean; printf '@cluster_cp\nsession_active:b:true\nroute_state:n:1\n' > /tmp/cluster_cp.state; mksh $DM >/dev/null 2>&1
 [[ "$(cat /tmp/cluster_cp.state)" == "@cluster_cp
 session_active:b:false" ]] && rm -f /tmp/cluster_cp.state && mksh $DM >/dev/null 2>&1 && [[ ! -f /tmp/cluster_cp.state ]] && res "wrapper: the last connection's turn state starts as no route, none is made" PASS || { res "wrapper: turn state reset" FAIL; cat /tmp/cluster_cp.state; }
+# what the hooks leave in /tmp goes as soon as dio_manager ends, not with its next start
+DR=/mnt/app/eso/bin/apps/dio_manager.real; cp $DR "$SCR/dio.real.keep"; HF=/tmp/dio_hooks_fails
+wclean; rm -f $HF; printf '#!/bin/sh\nprintf "@cluster_cp\\nsession_active:b:true\\nroute_state:n:1\\n" > /tmp/cluster_cp.state; : > /tmp/altscreen_session; : > /tmp/altscreen_video\nexit 139\n' > $DR; mksh $DM >/dev/null 2>&1; wrc=$?
+[[ $wrc == 139 && ! -e /tmp/altscreen_session && ! -e /tmp/altscreen_video && "$(cat /tmp/cluster_cp.state)" == "@cluster_cp
+session_active:b:false" ]] && res "wrapper: turn, session and video marks go when dio_manager ends" PASS || { res "wrapper: marks after the end (rc=$wrc)" FAIL; ls -l /tmp/altscreen_*; cat /tmp/cluster_cp.state; }
+# a hook other than carplay_wired.so that takes dio_manager down: after its three, three more, then CarPlay runs without any
+dioends() { printf '#!/bin/sh\necho "PRELOAD=$LD_PRELOAD"\nexit %s\n' "$1" > $DR; }
+wclean; rm -f $HF; dioends 139; wl=""; for i in 1 2 3 4 5 6 7 8; do wl="$wl $(mksh $DM 2>/dev/null)"; done; A="PRELOAD=$AC/altscreen.so"; mksh $DM >/dev/null 2>&1; wrc=$?
+[[ "$wl" == " $A:$WD $A:$WD $A:$WD $A $A $A PRELOAD= PRELOAD=" && $wrc == 139 ]] && grep -q 'all hooks left out (3 early failures of dio_manager with them' /tmp/dio_preload.log && res "wrapper: dio_manager that keeps crashing with the hooks is started without them" PASS || { res "wrapper: crash loop (rc=$wrc)" FAIL; echo "$wl"; }
+dioends 0; echo 2 > $HF; touch $AC/carplay_wired_off; mksh $DM >/dev/null 2>&1; [[ ! -e $HF ]] && res "wrapper: a good run forgets earlier crashes" PASS || res "wrapper: crash counter reset" FAIL
+dioends 143; for i in 1 2 3 4; do mksh $DM >/dev/null 2>&1; done; [[ "$(mksh $DM 2>/dev/null)" == "$A" ]] && res "wrapper: a dio_manager that was stopped from outside is no crash" PASS || { res "wrapper: stopped from outside" FAIL; cat $HF; }
+cp "$SCR/dio.real.keep" $DR; rm -f "$SCR/dio.real.keep" $AC/carplay_wired_off $HF
 printf "${BN}carplay_multitouch=0\ncarplay_phone=1\ncarplay_wired=2\n" > "$ST"; touch "$SCR/fakesd/Mods/ClusterIntegration/carplay_turns.txt"; mksh "$MOD_PATH/install.sh" >/dev/null 2>&1
 wclean; mksh $DM 2>/dev/null | grep -q "PRELOAD=$AC/altscreen.so:$AC/carplay_phone.so:$AC/dio_cluster.so:$WD$" && res "wired: last, after the phone and the turn hook" PASS || { res "wired: order with phone and turns" FAIL; mksh $DM; }
 rm -f "$SCR/fakesd/Mods/ClusterIntegration/carplay_turns.txt"

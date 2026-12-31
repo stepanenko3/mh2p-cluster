@@ -104,12 +104,14 @@ boxastest: mh2p/box_output_as_test.c mh2p/box_as_fake.c mh2p/box_output.c mh2p/b
 	BOX_AS_FAKE=annot out/box_output_as_test 2>out/box_output_as_test_annot.log
 
 # box_output.c and hud_output.c at the start: Audi's windows made at an unlucky moment (on the build machine)
-boxstarttest: mh2p/box_output_start_test.c mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c
+boxstarttest: mh2p/box_output_start_test.c mh2p/arcore_fake.c mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c
 	@mkdir -p out
 	cc -std=gnu99 -Wall -Wextra -DPLATFORM_MH2P -Imh2p -Icommon mh2p/box_output_start_test.c \
 	  mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c -o out/box_output_start_test
-	@r=0; for c in gap hudgap hudfirst silent late again nohud ours audi audicmd; do \
-	  out/box_output_start_test $$c 2>out/box_output_start_test_$$c.log || r=1; done; exit $$r
+	cc -std=gnu99 -Wall -Wextra -shared -fPIC mh2p/arcore_fake.c -o out/libarcore_fake.so
+	@rm -f out/start.failed; for c in gap hudgap hudfirst silent late again nohud mirror mirrorplain selfcheck selfcheckown ours audi audicmd; do \
+	  { out/box_output_start_test $$c out/libarcore_fake.so 2>out/box_output_start_test_$$c.log || touch out/start.failed; } & \
+	  done; wait; [ ! -f out/start.failed ]
 
 clean:
 	rm -rf out

@@ -40,6 +40,7 @@
 #include "hud_compose.h"
 #include "hud_output.h"
 #include "log_stamp.h"
+#include "mirror_gate.h"
 
 #define HUD_ID "60"
 #define HUD_ALIAS "A60"     /* the name the navigation hook gives Audi's window (src/navhook/id_rename.h) */
@@ -67,6 +68,7 @@ static int g_makes = 0, g_audi_changes = 0;
 static int g_showing = 0;               /* our picture is posted (not the mirror) */
 static int g_blank_posted = 0;
 static double g_last_mirror = 0.0;
+static mirror_gate_t g_gate;            /* what of Audi's our window holds a copy of */
 static unsigned g_read_failures = 0, g_mirrors = 0, g_pictures = 0;
 static const unsigned char *g_last_rgba = NULL;
 static int g_last_w = 0, g_last_h = 0;
@@ -88,6 +90,7 @@ static double now_s(void) {
 }
 
 /* ---- our window ---- */
+static void fill_mirror(unsigned char *bp, int stride);
 static int create_window(screen_window_t *pw) {
     int size[2] = { HUD_W, HUD_H }, fmt = SCREEN_FORMAT_RGBA8888, vis = 1;
     int usage = SCREEN_USAGE_WRITE | SCREEN_USAGE_READ | SCREEN_USAGE_NATIVE;
@@ -126,6 +129,7 @@ static int post(void (*fill)(unsigned char *, int)) {
             fprintf(stderr, "hud: no window buffer errno=%d (%u)\n", errno, failures);
         return -1;
     }
+    if (fill != fill_mirror) g_gate.have = 0;
     fill(bp, stride);
     return screen_post_window(g_win, bufs[0], 1, rect, 0);
 }
@@ -391,9 +395,12 @@ void hud_output_mirror(void) {
     g_last_mirror = t;
     if (g_audi && g_pp) {
         if (screen_read_window(g_audi, g_pbuf, 0, NULL, 0) == 0) {
-            if (post(fill_mirror) == 0 && g_mirrors++ == 0)
-                fprintf(stderr, "%s hud: first mirrored frame posted\n", log_stamp());
+            int px = g_psize[0] < HUD_W ? g_psize[0] : HUD_W, rows = g_psize[1] < HUD_H ? g_psize[1] : HUD_H;
             g_blank_posted = 0;
+            if (!mirror_due(&g_gate, mirror_key(g_pp, g_pstride, px, 0, rows, MIRROR_ROW_STEP), t)) return;
+            if (post(fill_mirror) != 0) g_gate.have = 0;
+            else if (g_mirrors++ == 0)
+                fprintf(stderr, "%s hud: first mirrored frame posted\n", log_stamp());
             return;
         }
         if (g_read_failures++ % 100u == 0)
