@@ -501,6 +501,37 @@ printf 'turn_box=0\nhud_navigation=1\n' > "$SF"; out=$(run)
 [[ "$(cat $TA 2>/dev/null)" == 300 && -x $AC/maneuver_render ]] && res "S head-up display alone: the turn animation is on by default" PASS || { res "S turn animation with the head-up display alone" FAIL; ls $AC; echo "$out" | grep 'turn animation'; }
 printf 'turn_animation=0\n' > "$SF"; out=$(run)
 [[ ! -f $TA && ! -f $AC/maneuver_render && ! -f $AC/turn_anim.sh && ! -f $AC/flag_atlas.rgba ]] && ls "$MOD_PATH"/Backup/maneuver_render.backup.* >/dev/null 2>&1 && res "S turn_animation=0: switch and files out, the renderer kept in Backup/" PASS || { res "S turn_animation=0" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|remove animation'; }
+# Waze's turn (waze_turns): off by default, one marker with the mode, all of it out again
+WT=$AC/waze_turns
+printf 'turn_box=1\n' > "$SF"; out=$(run)
+[[ ! -e $WT && ! -e $AC/waze_nav && ! -e $AC/waze_nav.sh ]] && echo "$out" | grep -q 'waze turns:        OFF (off by default' && res "S no waze_turns: nothing of it is installed" PASS || { res "S waze_turns default" FAIL; ls $AC; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=1\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == show && -x $AC/waze_nav && -x $AC/waze_nav.sh ]] && cmp -s $AC/waze_nav "$MOD_PATH/waze_nav/waze_nav" && echo "$out" | grep -q 'waze turns:        ON (trial' && ! echo "$out" | grep -q 'waze turns:        WARN' && res "S waze_turns=1: reader, watcher and marker installed" PASS || { res "S waze_turns=1" FAIL; ls $AC; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=log\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == log ]] && echo "$out" | grep -q "skip identical:    $AC/waze_nav" && echo "$out" | grep -q 'waze turns:        log only (shows nothing' && res "S waze_turns=log: only the marker changes" PASS || { res "S waze_turns=log" FAIL; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=trial\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == trial && -x $AC/waze_nav ]] && echo "$out" | grep -q 'waze turns:        ON (trial' && echo "$out" | grep -q 'waze turns:        with pictures of the cockpit' && res "S waze_turns=trial: shows and records" PASS || { res "S waze_turns=trial" FAIL; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=2\n' > "$SF"; out=$(run)
+[[ ! -e $WT && ! -e $AC/waze_nav ]] && echo "$out" | grep -q 'settings:          WARN line ignored (no known key=value): waze_turns=2' && res "S waze_turns=2: refused, off" PASS || { res "S waze_turns=2" FAIL; echo "$out" | grep 'waze'; }
+printf 'carplay_map=0\nturn_box=1\nwaze_turns=1\n' > "$SF"; out=$(run)
+[[ ! -e $WT && ! -e $AC/waze_nav ]] && echo "$out" | grep -q 'waze turns:        ignored (the CarPlay map is off' && res "S waze_turns=1 without the CarPlay map: ignored" PASS || { res "S waze_turns without the map" FAIL; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\ncarplay_turns=0\nwaze_turns=1\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == show ]] && echo "$out" | grep -q 'waze turns:        WARN the CarPlay turn data is off' && res "S waze_turns=1 with carplay_turns=0: said" PASS || { res "S waze_turns, carplay_turns=0" FAIL; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=0\n' > "$SF"; out=$(run)
+[[ ! -e $WT && ! -e $AC/waze_nav && ! -e $AC/waze_nav.sh ]] && ls "$MOD_PATH"/Backup/waze_nav.backup.* >/dev/null 2>&1 && echo "$out" | grep -q 'waze turns:        OFF' && res "S waze_turns=0: all of it out again" PASS || { res "S waze_turns=0" FAIL; ls $AC; echo "$out" | grep 'waze'; }
+# the probe: installed by the first run, fetched and taken out by the next one, once it saw a CarPlay map
+KL=/mnt/ota/modkit/Logs; CL="${MEDIA_PATH:-${MOD_PATH%/Mods/*}}/Logs"; rm -rf "$KL"/waze_* "$CL"/waze_*; mkdir -p "$KL"
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=probe\n' > "$SF"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == probe && -x $AC/waze_nav ]] && res "S waze_turns=probe: installed" PASS || { res "S waze_turns=probe" FAIL; echo "$out" | grep 'waze'; }
+echo idle > "$KL/waze_nav-idle.log"; out=$(run)
+[[ "$(cat $WT 2>/dev/null)" == probe && -x $AC/waze_nav ]] && res "S probe that saw no CarPlay map yet: stays" PASS || { res "S probe stays" FAIL; echo "$out" | grep 'waze'; }
+mkdir -p "$KL/waze_shots"; echo log > "$KL/waze_nav.log"; echo load > "$KL/waze_nav-health.log"; echo daemon > "$KL/waze_nav-of-cluster.log"; echo one > "$KL/waze_shots/p0001_x.wns"; echo other > "$KL/waze_shots/d0_01_x.wns"; echo keep > "$KL/hud-feed.log"; out=$(run)
+[[ ! -e $WT && ! -e $AC/waze_nav && ! -e $AC/waze_nav.sh && ! -e $KL/waze_shots && ! -e $KL/waze_nav.log && ! -e $KL/waze_nav-idle.log && ! -e $KL/waze_nav-health.log && ! -e $KL/waze_nav-of-cluster.log && -f $KL/hud-feed.log ]] && [[ "$(cat "$CL/waze_shots/p0001_x.wns")" == one && "$(cat "$CL/waze_shots/d0_01_x.wns")" == other && "$(cat "$CL/waze_nav.log")" == log && "$(cat "$CL/waze_nav-health.log")" == load && "$(cat "$CL/waze_nav-of-cluster.log")" == daemon ]] && echo "$out" | grep -q 'waze turns:        the probe is done' && echo "$out" | grep -q 'waze turns:        6 logs and pictures moved' && res "S probe done: logs and pictures on the card, nothing left on the unit" PASS || { res "S probe done" FAIL; ls -R "$KL" "$CL"; echo "$out" | grep 'waze'; }
+printf 'carplay_map=1\nturn_box=1\nwaze_turns=log\n' > "$SF"; mkdir -p "$KL/waze_shots"; echo two > "$KL/waze_shots/p0002_x.wns"; rm -rf "$CL/waze_shots"; echo file > "$CL/waze_shots"; out=$(run)
+[[ -f $KL/waze_shots/p0002_x.wns ]] && echo "$out" | grep -q 'waze turns:        WARN 1 files could not be copied' && res "S pictures that cannot be copied stay on the unit" PASS || { res "S pictures not copied" FAIL; echo "$out" | grep 'waze'; }
+rm -f "$CL/waze_shots"; printf 'carplay_map=1\nturn_box=1\nwaze_turns=0\n' > "$SF"; out=$(run)
+[[ ! -e $KL/waze_shots && -f $CL/waze_shots/p0002_x.wns && ! -e $AC/waze_nav ]] && res "S waze_turns=0 brings the pictures along" PASS || { res "S waze_turns=0, pictures" FAIL; echo "$out" | grep 'waze'; }
+rm -rf "$KL"/waze_* "$CL"/waze_* "$KL/hud-feed.log"
 rm -f $NV/libarcore.so
 navsetup MH2p_ER_AUG35_P2718 4 47516812; standin; printf 'turn_box=1\nturn_box_on_map=0\ndestination_flag=1\n' > "$SF"; out=$(run)
 echo "$out" | grep -q 'nav box:           ignored (turn_box works on Audi software P2711 and P2873 only' && echo "$out" | grep -q 'carplay turns:     OFF' && noswitch && cmp -s $NV/libwatchdog.so "$SCR/wd.orig" && res "S another Audi software: the box from settings.txt is ignored, nothing changed" PASS || { res "S P2718" FAIL; echo "$out" | grep -E 'nav box|carplay turns'; }
@@ -681,6 +712,9 @@ mv ${SMGT}99 ${SMGT}0; out=$(run); rc=$?
 # the start script turns foreign with the CarPlay map installed: the map comes out again, Android Auto stays
 mv ${SMGT}0 ${SMGT}99; out=$(run); rc=$?
 [[ $rc == 0 && ! -e $AC/altscreen.so && ! -e $AP/dio_manager.real && "$(cat $AP/dio_manager)" == DIOBIN && "$(head -1 $AP/gal)" == '#!/bin/ksh' && "$(cat $AP/gal.real)" == GALBIN ]] && echo "$out" | grep -q "remove altscreen:  $AC/altscreen.so" && echo "$out" | grep -q "restore original:  $AP/dio_manager.real -> $AP/dio_manager" && res "T no boot part with the CarPlay map installed: the map comes out, dio_manager is the unit's again, Android Auto stays" PASS || { res "T no boot part, map installed" "FAIL (rc=$rc)"; ls $AC $AP; echo "$out" | grep -E 'modkit boot|altscreen|restore|ERROR'; }
+printf 'waze_turns=1\n' > "$SCR/fakesd/Mods/ClusterIntegration/settings.txt"; out=$(run); rm -f "$SCR/fakesd/Mods/ClusterIntegration/settings.txt"
+[[ ! -e $AC/waze_turns && ! -e $AC/waze_nav ]] && echo "$out" | grep -q 'waze turns:        ignored (the ModKit has no start at boot on this unit' && res "T no boot part: waze_turns=1 is reported as ignored" PASS || { res "T no boot part, waze_turns" FAIL; echo "$out" | grep 'waze'; }
+: > $AC/waze_nav; : > $AC/waze_nav.sh; echo show > $AC/waze_turns
 out=$("$M" "$MOD_PATH/uninstall.sh" 2>&1); rc=$?
 [[ $rc == 0 && "$(cat $AP/gal)" == GALBIN && ! -e $AP/gal.real && ! -d $AC ]] && res "T no boot part: uninstall removes the mod" PASS || { res "T no boot part, uninstall" "FAIL (rc=$rc)"; echo "$out" | grep -E 'ERROR|Done'; }
 rm -rf /mnt/app /fs /ifs "$SCR/jarsrc" "$SCR/faultbin" "$SCR/gal.newfw" "$SCR/gal.wrapper" "$SCR/gal.oldwrap" "$WL" /tmp/gal_preload.log

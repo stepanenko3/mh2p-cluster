@@ -282,6 +282,11 @@ esac
 #                           M = from M metres (20 to 5000), 0 = off. On by
 #                           default where turn_box or hud_navigation is on by
 #                           default (Audi P2711 and P2873 with Audi's navigation)
+#   waze_turns=0|1|log|trial|probe  off by default (needs carplay_map): Waze's turn,
+#                           read off its card on the cockpit map, for the box
+#                           and the head-up display; log and probe show
+#                           nothing and only write waze_nav.log; trial shows
+#                           the turn and keeps logs and pictures as log does
 #   turn_animation_rename=0|1  with the turn animation: Audi's box and head-up
 #                           display windows get names the display manager
 #                           does not take (1, the default); 0 leaves them
@@ -346,6 +351,7 @@ if [[ -f "$SETTINGS_SRC" ]]; then
          /^hud_navigation=[012]$/ { print; next }
          /^carplay_wired=[012]$/ { print; next }
          /^turn_animation=[0-9]+$/ { print; next }
+         /^waze_turns=(0|1|log|trial|probe)$/ { print; next }
          /^cockpit_size=([0-9]+[xX][0-9]+|auto)$/ { print tolower($0); next }
          /^(map_area_large|map_area_small|map_area_sport_large|map_area_sport_small|map_area_sport_wide|map_size_mm|map_turn_card|map_arrival_line|map_speed_limit|map_ports|map_keyframe_ms|map_max_fps|map_view_anim_ms|map_view_adjacent|zoom_invert|zoom_restore|zoom_per_view|zoom_max|zoom_step_ms)=[0-9]+(,[0-9]+)*$/ { print; next }
          { print "BAD=" $0 }' "$SETTINGS_SRC" > "$SETTINGS_STAGE" 2>/dev/null
@@ -1003,7 +1009,7 @@ note() { print "$RUN_TS $*" >> "$MANIFEST" 2>/dev/null; }
 note "run   install $RELEASE_VERSION"
 
 print "Slaying running processes before install..."
-for proc in cluster gal gal.real dio_manager dio_manager.real maneuver_render; do
+for proc in cluster gal gal.real dio_manager dio_manager.real maneuver_render waze_nav; do
     slay -f "$proc" 2>/dev/null
     if [[ $? -eq 0 ]]; then
         print "slay:              $proc"
@@ -1888,6 +1894,82 @@ else
     fi
 fi
 rm -f "$ANIM_STAGE"
+
+# Waze's turn from its card on the cockpit map (waze_turns in settings.txt; off
+# without a word from the card). Waze gives the car no route guidance, so the
+# box and the head-up display stay empty with it. waze_nav (src/waze_nav) looks
+# at the cockpit's picture, reads the card and writes the turn to the state
+# file of the phone's guidance, which the JAR reads, but only while the phone's
+# app gives no guidance of its own. waze_nav.sh, started by the Persist script
+# at every boot, keeps it running; the marker holds the mode. Audi only, with
+# the CarPlay map only (the card is in its picture).
+WAZE_SRC="$MOD_PATH/waze_nav"
+WAZE_DST="$CLUSTER_DIR/waze_turns"
+WAZE_STAGE="/tmp/cluster_waze.$$"
+WAZE_MODE=""
+rm -f "$WAZE_STAGE"
+case "${SET_waze_turns:-0}" in
+    1) WAZE_MODE=show ;;
+    log|trial|probe) WAZE_MODE=$SET_waze_turns ;;
+esac
+[[ -f "$WAZE_SRC/collect.sh" ]] && . "$WAZE_SRC/collect.sh"
+# The probe runs once: when it has been on the unit and saw a CarPlay map, this
+# run fetches what it found and takes it out again.
+if [[ "$WAZE_MODE" == probe && "$(cat "$WAZE_DST" 2>/dev/null)" == probe && ( -f /mnt/ota/modkit/Logs/waze_nav.log || -f /mnt/ota/modkit/Logs/waze_nav.log.old ) && -f "$WAZE_SRC/collect.sh" ]]; then
+    print "waze turns:        the probe is done, its logs and pictures go to the card and it is taken off the unit"
+    WAZE_MODE=""
+    WAZE_WHY="done"
+fi
+if [[ -n "$WAZE_MODE" ]]; then
+    WAZE_WHY=""
+    if [[ "$OEM" != "AU" ]]; then
+        WAZE_WHY="Audi only"
+    elif [[ $BOOT_PART -eq 0 ]]; then
+        WAZE_WHY="the ModKit has no start at boot on this unit, see the modkit boot lines: nothing would start the reader"
+    elif [[ $ALTSCREEN -ne 1 ]]; then
+        WAZE_WHY="the CarPlay map is off, and Waze's card is read from it"
+    elif [[ ! -f "$WAZE_SRC/waze_nav" || ! -f "$WAZE_SRC/waze_nav.sh" ]]; then
+        WAZE_WHY="the reader is missing on the card: $WAZE_SRC"
+    fi
+    if [[ -n "$WAZE_WHY" ]]; then
+        print "waze turns:        ignored ($WAZE_WHY)"
+        WAZE_MODE=""
+    fi
+fi
+if [[ -n "$WAZE_MODE" ]]; then
+    [[ -f "$WAZE_SRC/collect.sh" ]] && waze_collect pictures
+    install_file "$WAZE_SRC/waze_nav" "$CLUSTER_DIR/waze_nav"
+    install_file "$WAZE_SRC/waze_nav.sh" "$CLUSTER_DIR/waze_nav.sh"
+    chmod 755 "$CLUSTER_DIR/waze_nav" "$CLUSTER_DIR/waze_nav.sh" 2>/dev/null
+    print "$WAZE_MODE" > "$WAZE_STAGE"
+    text_same "$WAZE_STAGE" "$WAZE_DST"
+    if [[ $? -eq 0 ]]; then
+        print "skip identical:    $WAZE_DST"
+    else
+        install_file "$WAZE_STAGE" "$WAZE_DST" && chmod 644 "$WAZE_DST" 2>/dev/null
+    fi
+    [[ $WANT_TURNS -eq 1 ]] || print "waze turns:        WARN the CarPlay turn data is off (carplay_turns=0, or neither turn_box nor hud_navigation is on), so nothing would show the turn"
+    if [[ "$WAZE_MODE" == show || "$WAZE_MODE" == trial ]]; then
+        print "waze turns:        ON (trial; Waze's turn in the box and on the head-up display, active after the next restart; waze_nav.log in the ModKit log folder)"
+        [[ "$WAZE_MODE" == trial ]] && print "waze turns:        with pictures of the cockpit and a record of the load, for the next run with the card"
+    else
+        print "waze turns:        $WAZE_MODE only (shows nothing, active after the next restart; waze_nav.log in the ModKit log folder)"
+    fi
+else
+    # the marker first, so waze_nav.sh does not start the reader again
+    typeset wz
+    [[ -f "$WAZE_DST" ]] && rm -f "$WAZE_DST" && print "waze turns:        removed $WAZE_DST" && note "remove $WAZE_DST"
+    for wz in waze_nav waze_nav.sh; do
+        if [[ -f "$CLUSTER_DIR/$wz" ]]; then
+            [[ $wz == waze_nav ]] && slay -f waze_nav 2>/dev/null
+            bk="$BACKUP_DIR/$wz.backup.$(ts)"
+            cp -p "$CLUSTER_DIR/$wz" "$bk" && rm -f "$CLUSTER_DIR/$wz" && print "remove waze turns: $CLUSTER_DIR/$wz -> $bk" && note "remove $CLUSTER_DIR/$wz backup=$bk"
+        fi
+    done
+    [[ -f "$WAZE_SRC/collect.sh" ]] && waze_collect all
+    [[ -z "${WAZE_WHY:-}" ]] && print "waze turns:        OFF (off by default; waze_turns=1 in settings.txt turns it on)"
+fi
+rm -f "$WAZE_STAGE"
 
 # The iPhone's recents and mute for CarPlay calls (checked in the preflight).
 # The dio_manager wrapper preloads carplay_phone.so after altscreen.so

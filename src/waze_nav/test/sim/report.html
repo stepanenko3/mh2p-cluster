@@ -1,0 +1,56 @@
+<!doctype html><html lang="uk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>waze_nav: повтор поїздок</title>
+<style>
+:root{--bg:#f4f5f6;--card:#fff;--ink:#1c2024;--dim:#5d6770;--line:#d9dde1;--ok:#2e8b57;--held:#b9c98f;--bad:#c62f2f;--sil:#d99a2b;--ph:#4a7fc1;--none:#e3e6e9}
+@media(prefers-color-scheme:dark){:root{--bg:#14171a;--card:#1d2125;--ink:#e8eaec;--dim:#98a2ab;--line:#333a40;--held:#6f7d49;--none:#2b3035}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1240px;margin:auto;padding:20px}h1{font-size:22px;margin:0 0 4px}p{margin:4px 0 14px;color:var(--dim)}
+.note{border-left:4px solid var(--sil);padding:8px 12px;background:var(--card);color:var(--ink)}
+.play{display:grid;grid-template-columns:minmax(0,2fr) minmax(260px,1fr);gap:14px}@media(max-width:820px){.play{grid-template-columns:1fr}}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0}
+.box h2{font-size:13px;margin:0 0 8px;color:var(--dim);font-weight:600}
+#pic{width:100%;display:block;background:#000;aspect-ratio:8/3}#hud{width:100%;background:#0a0d10;border-radius:6px;display:block}
+pre{margin:0;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:230px;overflow:auto}
+canvas{width:100%;height:84px;display:block;cursor:pointer}.bar{display:flex;gap:10px;align-items:center;margin:10px 0;flex-wrap:wrap}
+button,select{font:inherit;padding:6px 12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px}
+.key span{display:inline-block;margin-right:14px;color:var(--dim);font-size:13px}.key i{display:inline-block;width:11px;height:11px;margin-right:5px;border-radius:2px}
+.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}td,th{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}tbody tr{cursor:pointer}tbody tr:hover,tr.on{background:var(--none)}.bad{color:var(--bad);font-weight:600}
+</style><main><h1>waze_nav: повтор поїздок</h1><p id="sum"></p>
+<p class="note"><b>Імітація.</b> Картинка проєкції нижче намальована цією сторінкою з даних, які JAR мода прочитав із файлу стану. Як це насправді малює Audi, видно лише в машині.</p>
+<div class="bar"><select id="sel"></select><button id="go">Грати</button><button id="err">Наступна помилка</button><span id="t"></span></div>
+<div class="play"><div class="box"><h2>Екран приладки</h2><img id="pic" alt="Кадр приладки"><canvas id="line"></canvas>
+<div class="key"><span><i style="background:var(--ok)"></i>правильно</span><span><i style="background:var(--held)"></i>тримає попереднє до 3 с</span><span><i style="background:var(--sil)"></i>мовчить при плашці або стара відстань</span><span><i style="background:var(--bad)"></i>хибно</span><span><i style="background:var(--ph)"></i>веде телефон</span><span><i style="background:var(--none)"></i>порожньо, як треба</span></div>
+<p style="margin:8px 0 0;font-size:13px">Верхня смуга: що на плашці. Нижня: що отримала б проєкція.</p></div>
+<div class="box"><h2>Проєкція (імітація)</h2><svg id="hud" viewBox="0 0 320 150"></svg><h2 style="margin-top:12px">Прочитано</h2><pre id="read"></pre><h2 style="margin-top:12px">/tmp/cluster_cp.state</h2><pre id="state"></pre></div></div>
+<h1 style="margin:22px 0 8px;font-size:18px">Усі прогони</h1><div class="box wrap"><table><thead><tr><th>Поїздка</th><th>Збій</th><th>Маневрів</th><th>Пропущено</th><th>Хибних поглядів</th><th>Мовчить</th><th>Відстань правильна</th><th>Без відстані</th><th>Різниця, м</th><th>Запізнення, с</th></tr></thead><tbody id="tab"></tbody></table></div></main>
+<script>
+const D=/*DATA*/null,$=i=>document.getElementById(i);let r=D.runs[0],t=0,timer=0;
+const DR={turns_large:"Повороти, велика карта, ніч",turns_small_day:"Повороти, мала карта, день",twins:"Однакові підряд",roundabouts:"Кільця",uturn:"Розвороти",motorway:"Траса і з’їзд",reroute:"Перебудова маршруту",arrival:"Прибуття",views:"Зміна виду, день і ніч",standing:"Стояння в заторі",no_route:"Без маршруту",negatives:"Кадри без маневру"},
+F={clean:"без збоїв",gone_2s:"плашка зникла на 2 с",gone_6s:"плашка зникла на 6 с",drops:"пропало 40 % кадрів",freeze:"картинка стоїть 4 с",late:"картинка запізнюється на 0,7 с",slow_read:"читання екрана 0,5 с",black:"чорний екран 5 с",blind:"екран не читається 4 с",call:"дзвінок 8 с",google:"Google Maps 10 с",google_card:"Google веде, плашка Waze лишилась",restart:"перезапуск програми",replug:"від’єднання на 7 с"};
+const at=(a,t)=>{let l=0,h=a.length;while(l<h){const m=l+h>>1;a[m][0]<=t?l=m+1:h=m}return a[l-1]},css=n=>getComputedStyle(document.documentElement).getPropertyValue(n);
+const T=D.total;$("sum").innerHTML=`${D.runs.length} прогонів, ${D.real?"реальний час":"прискорений час"}. Маневрів ${T.man}, пропущено ${T.missed}. Показане правильне: ${T.man_pct.toFixed(2)} %, хибних ${T.wrong}. Відстань правильна: ${T.dist_pct.toFixed(2)} %. Маршрут телефона зіпсовано: ${T.guide_bad} з ${T.guide}. <b class="${T.pass?"":"bad"}">${T.pass?"Поріг пройдено":"Поріг не пройдено"}</b>`;
+function arrow(v){const[y,a,s]=v,p=(d,x="")=>`<path d="${d}" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" ${x}/>`;
+ const head=(x,y,g)=>`<path d="M0 -15L15 10L-15 10Z" fill="#fff" transform="translate(${x} ${y}) rotate(${g})"/>`;
+ if(y==12)return'<path d="M60 115V30H104L92 48L104 66H60" fill="#fff" stroke="#fff" stroke-width="6"/>';
+ if(s.startsWith("Exit"))return'<circle cx="75" cy="72" r="32" fill="none" stroke="#fff" stroke-width="9"/>';
+ if(y==28){const g=a*Math.PI/180,x=75+52*Math.sin(g),z=70-52*Math.cos(g);return p("M75 125V98")+'<circle cx="75" cy="70" r="27" fill="none" stroke="#fff" stroke-width="9"/>'+p(`M${75+27*Math.sin(g)} ${70-27*Math.cos(g)}L${x} ${z}`)+head(x,z,a)}
+ if(y==4){const k=a<0?1:-1;return p(`M${75+22*k} 120V60A22 22 0 0 ${k>0?0:1} ${75-22*k} 60V88`)+head(75-22*k,96,180)}
+ const g=a*Math.PI/180,x=75+46*Math.sin(g),z=75-46*Math.cos(g);return p(`M75 125V75L${x} ${z}`)+head(x,z,a)}
+function dist(m){if(m==null)return"";return m<1000?Math.floor(m/10)*10+" m":(Math.floor((m+50)/100)/10)+" km"}
+function esc(s){return s.replace(/[&<]/g,c=>c=="&"?"&amp;":"&lt;")}
+function draw(){const w=at(r.rows,t),h=at(r.hud,t),v=h&&h[1],u=at(r.reads,t),s=at(r.states,t);
+ if(w)$("pic").src="pictures/"+w[1];
+ $("hud").innerHTML=v?arrow(v)+`<text x="150" y="88" fill="#fff" font-size="44" font-family="system-ui">${dist(v[3])}</text>`+(v[2]?`<text x="150" y="122" fill="#fff" font-size="22" font-family="system-ui">${esc(v[2])}</text>`:""):'<text x="160" y="80" fill="#5d6770" font-size="18" text-anchor="middle" font-family="system-ui">порожньо</text>';
+ $("read").textContent=u?(u[0]/1000).toFixed(1)+" с: "+u[1]:"";$("state").textContent=s?s[1]:"";$("t").textContent=(t/1000).toFixed(1)+" / "+(r.end/1000).toFixed(1)+" с";strip()}
+function strip(){const c=$("line"),W=c.width=c.clientWidth*devicePixelRatio,H=c.height=84*devicePixelRatio,g=c.getContext("2d"),X=x=>x/r.end*W,C={right:"--ok",held:"--held",wrong:"--bad",silent:"--sil",distance:"--sil",nodist:"--sil",phone:"--ph",empty:"--none"};
+ r.rows.forEach((w,i)=>{const e=(r.rows[i+1]||[r.end])[0];g.fillStyle=w[2]=="none"?css("--none"):`hsl(${w[5]*77%360} 30% 50%)`;g.fillRect(X(w[0]),H*.12,X(e)-X(w[0])+1,H*.3)});
+ r.marks.forEach(m=>{g.fillStyle=css(C[m[1]]);g.fillRect(X(m[0]),H*.5,X(250)+1,H*.38)});g.fillStyle=css("--ink");g.fillRect(X(t)-1,0,2*devicePixelRatio,H)}
+function pick(i){r=D.runs[i];t=0;$("sel").value=i;document.querySelectorAll("#tab tr").forEach((e,k)=>e.classList.toggle("on",k==i));draw()}
+$("sel").innerHTML=D.runs.map((x,i)=>`<option value="${i}">${DR[x.drive]||esc(x.drive)}: ${F[x.fault]||x.fault}</option>`).join("");$("sel").onchange=e=>pick(+e.target.value);
+$("tab").innerHTML=D.runs.map(x=>{const s=x.score,p=s.dist?(100*s.dist_right/s.dist).toFixed(1)+" %":"";return`<tr><td>${DR[x.drive]||esc(x.drive)}</td><td>${F[x.fault]||x.fault}</td><td>${s.man}</td><td class="${s.missed.length?"bad":""}" title="${s.missed.join(", ")}">${s.missed.length}</td><td class="${s.wrong+s.guide_bad?"bad":""}">${s.wrong+s.guide_bad}</td><td>${s.silent}</td><td class="${s.dist_right<.98*s.dist?"bad":""}">${p}</td><td>${s.no_dist}</td><td>${x.err}</td><td>${(x.late/1000).toFixed(1)}</td></tr>`}).join("");
+[...$("tab").rows].forEach((e,i)=>e.onclick=()=>{pick(i);scrollTo({top:0})});
+$("line").onclick=e=>{t=e.offsetX/$("line").clientWidth*r.end;draw()};
+$("go").onclick=()=>{if(timer){clearInterval(timer);timer=0;$("go").textContent="Грати"}else{$("go").textContent="Пауза";timer=setInterval(()=>{t+=200;if(t>=r.end)t=0;draw()},200)}};
+$("err").onclick=()=>{const m=r.marks.find(m=>m[0]>t&&["wrong","distance","nodist","silent"].includes(m[1]));if(m){t=m[0];draw()}};
+onresize=strip;pick(0);
+</script></html>
