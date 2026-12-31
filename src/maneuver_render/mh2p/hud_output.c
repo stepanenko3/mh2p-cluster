@@ -37,6 +37,7 @@
 #include <unistd.h>
 
 #include "box_output.h"
+#include "guide_end.h"
 #include "hud_compose.h"
 #include "hud_output.h"
 #include "log_stamp.h"
@@ -69,6 +70,8 @@ static int g_showing = 0;               /* our picture is posted (not the mirror
 static int g_blank_posted = 0;
 static double g_last_mirror = 0.0;
 static mirror_gate_t g_gate;            /* what of Audi's our window holds a copy of */
+static guide_end_t g_end;               /* the phone stopped guiding: Audi's picture is held back */
+static int g_held = 0;                  /* the log says so */
 static unsigned g_read_failures = 0, g_mirrors = 0, g_pictures = 0;
 static const unsigned char *g_last_rgba = NULL;
 static int g_last_w = 0, g_last_h = 0;
@@ -361,6 +364,7 @@ void hud_output_set_turns(int on) {
 
 void hud_output_post_picture(const unsigned char *rgba, int w, int h) {
     if (!g_on) return;
+    guide_end_look(&g_end, now_s());
     if (!g_win && !g_retake) return;
     if (!g_size_ok || !g_turns_on || g_audi_arrow) { hud_output_mirror(); return; }
     g_last_rgba = rgba; g_last_w = w; g_last_h = h;
@@ -382,9 +386,11 @@ void hud_output_post_picture(const unsigned char *rgba, int w, int h) {
 
 void hud_output_mirror(void) {
     double t;
+    int hold;
     if (!g_on) return;
     retake_if_due();
     if (!g_win) return;
+    hold = guide_end_look(&g_end, now_s());
     if (g_showing) {
         g_showing = 0;
         g_last_mirror = 0.0;
@@ -396,6 +402,18 @@ void hud_output_mirror(void) {
     if (g_audi && g_pp) {
         if (screen_read_window(g_audi, g_pbuf, 0, NULL, 0) == 0) {
             int px = g_psize[0] < HUD_W ? g_psize[0] : HUD_W, rows = g_psize[1] < HUD_H ? g_psize[1] : HUD_H;
+            if (hold) {
+                guide_end_saw(&g_end, guide_window_empty(g_pp, g_pstride, px, rows, 2), t);
+                hold = g_end.holding;
+            }
+            if (hold) {
+                if (!g_held) fprintf(stderr, "%s hud: the phone stopped guiding, black until Audi's window is empty\n", log_stamp());
+                g_held = 1;
+                if (!g_blank_posted) { post(fill_blank); g_blank_posted = 1; }
+                return;
+            }
+            if (g_held) fprintf(stderr, "%s hud: Audi's picture again\n", log_stamp());
+            g_held = 0;
             g_blank_posted = 0;
             if (!mirror_due(&g_gate, mirror_key(g_pp, g_pstride, px, 0, rows, MIRROR_ROW_STEP), t)) return;
             if (post(fill_mirror) != 0) g_gate.have = 0;

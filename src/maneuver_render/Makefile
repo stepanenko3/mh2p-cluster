@@ -128,7 +128,7 @@ boxstarttest: mh2p/box_output_start_test.c mh2p/arcore_fake.c mh2p/box_output.c 
 	cc -std=gnu99 -Wall -Wextra -DPLATFORM_MH2P -Imh2p -Icommon mh2p/box_output_start_test.c \
 	  mh2p/box_output.c mh2p/hud_output.c mh2p/box_compose.c mh2p/hud_compose.c -o out/box_output_start_test
 	cc -std=gnu99 -Wall -Wextra -shared -fPIC mh2p/arcore_fake.c -o out/libarcore_fake.so
-	@rm -f out/start.failed; for c in gap hudgap hudfirst silent late again nohud mirror mirrorplain selfcheck selfcheckown ours audi audicmd; do \
+	@rm -f out/start.failed; for c in gap hudgap hudfirst silent late again nohud mirror mirrorplain selfcheck selfcheckown ours audi audicmd guideend; do \
 	  { out/box_output_start_test $$c out/libarcore_fake.so 2>out/box_output_start_test_$$c.log || touch out/start.failed; } & \
 	  done; wait; [ ! -f out/start.failed ]
 
