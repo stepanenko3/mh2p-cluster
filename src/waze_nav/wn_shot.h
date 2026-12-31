@@ -9,8 +9,11 @@
 #include <stdio.h>
 #include "wn_reader.h"
 
-#define WN_SHOTS_MAX 160                        /* pictures of the cockpit, */
+/* A start of the unit takes what room there is. When it is full, the start with the most pictures loses its oldest one for
+ * each new one, until this one has as many: five long drives end with a fifth each, a single one may have it all. */
+#define WN_SHOTS_MAX 160                        /* pictures of the cockpit, over all starts, */
 #define WN_SHOTS_LOST 40                        /* of a turn just lost, among those, */
+#define WN_SHOTS_LARGEST (2L * 1024 * 1024)     /* one picture is smaller than that */
 #define WN_SHOTS_OTHERS 32                      /* of other displays, */
 #define WN_SHOTS_BYTES (50L * 1024 * 1024)      /* and bytes of them all, over all starts */
 #define WN_SHOTS_FREE (60L * 1024 * 1024)      /* what must stay free on the volume */
@@ -20,7 +23,8 @@ uint8_t *wn_shot_pack(const wn_image *im, long *n);
 /* And back: 0 when done; im->px is from malloc(). */
 int wn_shot_unpack(const uint8_t *b, long n, wn_image *im);
 
-typedef struct { const char *dir; int count, others, stopped, said; long bytes; long long last_ms; wn_reading was;
+/* count: the pictures of this start; kept: of all; start: its number, the names end in it; no: the last picture's */
+typedef struct { const char *dir; int count, kept, start, no, others, stopped, said; long bytes; long long last_ms; wn_reading was;
     int lost;                   /* set by the caller: a turn is shown and this picture has none */
     int losses; } wn_shots;
 /* Looks what the folder holds from earlier starts, and makes it. */

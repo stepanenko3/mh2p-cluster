@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(here, ".."))
 import jar
 LOOK, HOLD, LAG = 250, 3000, 1500       # the JAR's look; the filter's hold; how old a shown distance may be
 FAULTS = ["clean", "gone_2s", "gone_6s", "drops", "freeze", "late", "slow_read", "black", "blind", "call", "google", "google_card",
-          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen"]
+          "restart", "replug", "flap", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession", "config"]
 # what the JAR hands on for a turn (CarPlayManeuverMapper's numbers), written down here a second time on purpose
 WANT = {"straight": (3, 0), "keep_left": (13, -45), "keep_right": (14, 45), "slight_left": (49, -45), "left": (1, -90), "sharp_left": (47, -135),
         "slight_right": (50, 45), "right": (2, 90), "sharp_right": (48, 135), "uturn_left": (4, -180), "uturn_right": (4, 180)}
@@ -75,7 +75,7 @@ def build(src, name, fault, dst):
         every, first = rnd.choice((330, 1000, 2130, 5170)), rnd.randint(1, 249)
         t = rnd.randint(5000, 12000)
         while t < end - 6000:
-            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen")]), t)); t += rnd.randint(14000, 22000)
+            plan.append((rnd.choice([f for f in FAULTS if f not in ("clean", "drops", "late", "slow_read", "noname", "blink", "stuck", "window", "frozen", "norecord", "nosession", "config")]), t)); t += rnd.randint(14000, 22000)
     for fault, mid in plan:
         if fault == "gone_2s": rows = cover(rows, "empty", mid, mid + 2000)
         if fault == "gone_6s": rows = cover(rows, "empty", mid, mid + 6000)
@@ -89,11 +89,11 @@ def build(src, name, fault, dst):
         if fault == "black": rows = cover(rows, "black", mid, mid + 5000)
         if fault == "call": rows = cover(rows, "call", mid, mid + 8000)
         if fault == "drops": rows = [r for i, r in enumerate(rows) if not i or rnd.random() > .4]
-        if fault in ("freeze", "frozen"):       # the video stops for 4 s, or nearly to the end; on a whole picture, not on one between two cards
+        if fault in ("freeze", "frozen", "config"):       # the video stops for 4 s, or nearly to the end; on a whole picture, not on one between two cards
             i = next((i for i in range(1, len(rows)) if rows[i][0] >= mid - 200 and rows[i][2:] == rows[i - 1][2:]), 0)
             a = rows[i][0]; b = a + 4000 if fault == "freeze" else max(a + 10000, end - 8000)
             rows = [r for r in rows if not a < r[0] < b]
-            still.append((a, b)); ev += [(a, "video 0"), (b, "video 1")]
+            still.append((a, b)); ev += [(a, "video 2" if fault == "config" else "video 0"), (b, "video 1")]
         if fault == "late": rows = [rows[0]] + [(r[0] + 700,) + r[1:] for r in rows[1:]]; end = end0 + 700
         if fault == "blind": ev += [(mid, "blind 1"), (mid + 4000, "blind 0")]; off.append((mid, mid + 4000))
         stuck = mid if fault == "stuck" else 0          # fails until the display is opened anew: at once, but not twice in 30 s
@@ -101,6 +101,10 @@ def build(src, name, fault, dst):
         if fault in ("google", "google_card"):
             if fault == "google": rows = cover(rows, "google", mid, mid + 10000)
             guides.append((mid, mid + 10000))
+        if fault == "norecord":                 # a new start of the car: no file until an app that guides comes
+            ev.append((0, "nofile 1")); off.append((0, 5000)); every = 0; guides.append((mid, mid + 10000))
+        if fault == "nosession":                # the phone connected, connects again with the map still on, and never says a word
+            open_off = [(40, "state states/off"), (mid, "state states/off")]; ev += open_off; every = 0; off += [(0, 4500), (mid, mid + 4500)]
         if fault == "restart":                  # waze_nav.sh waits twice as long each time
             ev.append((mid + 130, "crash")); off.append((mid + 130, mid + 130 + (5000 << sum(e[1] == "crash" for e in ev))))
         if fault == "replug": ev += [(mid, "map 0"), (mid + 7000, "map 1")]; off.append((mid, mid + 7000))
@@ -108,7 +112,8 @@ def build(src, name, fault, dst):
     shutil.rmtree(dst, ignore_errors=True); os.makedirs(dst + "/states")
     if stuck: open(dst + "/stuck", "w").write(str(stuck))
     k = 0
-    for t in range(first, end, every):              # the phone writes its route now and then: every time over our turn
+    if fault == "nosession": open(dst + "/states/off", "w").write("@cluster_cp\nsession_active:b:false\n")
+    for t in range(first, end, every) if every else ():              # the phone writes its route now and then: every time over our turn
         if any(a <= t < b for a, b in guides) or any(a <= t < b for a, b in gone): continue
         open(dst + "/states/w%d" % k, "w").write(phone(app[0], left=9000 - t // 20)); ev.append((t, "state states/w%d" % k)); k += 1
     for a, b in guides:
@@ -138,14 +143,21 @@ def outputs(text):
 
 def hud(states, lines):
     """What the JAR hands on over time: [(ms, None or (type, angle, street, metres))]."""
-    out, on, man, dist = [], False, None, None
+    out, on, man, dist, passed = [], False, None, None, None
+    # what HudTurnFeed and FarDistanceCarPlay make of it: 0 is dropped, and a new manoeuvre's distance that reads like the
+    # last of the one before is taken for a repeat of that
+    reads = lambda m: 0 if m < 0 else (m + 5) // 10 * 10 if m < 995 else (m + 50) // 100 * 100
+    arrow = lambda v: ({49: 13, 50: 14}.get(v[0], v[0]),) + v[1:]
     for (t, _), ls in zip(states, lines):
         for l in ls:
             w = l.split()
             if w[0] == "start": on = True
-            elif w[0] == "stop": on, man, dist = False, None, None
-            elif w[0] == "maneuver": man = (int(w[1]), int(w[3]), l.split("road '", 1)[1][:-1])
-            elif w[0] == "distance": dist = int(w[1])
+            elif w[0] == "stop": on, man, dist, passed = False, None, None, None
+            elif w[0] == "maneuver":
+                new = (int(w[1]), int(w[3]), l.split("road '", 1)[1][:-1])
+                if man and arrow(man) != arrow(new) and dist is not None: passed, dist = reads(dist), None
+                man = new
+            elif w[0] == "distance" and int(w[1]) and reads(int(w[1])) != passed: dist, passed = max(0, int(w[1])), None
         v = man + (dist,) if on and man else None
         if not out or out[-1][1] != v: out.append((t, v))
     return out
@@ -188,7 +200,7 @@ def score(rows, guides, off, still, end, shown, slow=400):
             r["right"] += 1; r["dist"] += 1
             near = rows[max(0, bisect.bisect_right(times, t - LAG) - 1):bisect.bisect_right(times, t)]
             said = [x[4] for x in near if x[5] == cur[5]]
-            m = v[3] - 1 if v[3] and v[3] not in said else v[3]        # a metre more now and then: wn_state.h
+            m = next((v[3] - k for k in (0, 1, 2, 3, -1, -2, -3) if v[3] and v[3] - k in said), v[3])      # a few metres more in turn: wn_state.h
             if m is None: r["no_dist"] += 1; r["dist"] -= 1; marks.append((t, "nodist")); continue
             d_ok = m in said
             r["dist_right"] += d_ok; r["dist_err"].append(abs(m - cur[4]))
@@ -301,7 +313,9 @@ def main():
     shown = tot["right"] + tot["held"] + tot["wrong"]
     tot["man_pct"] = 100 * (shown - tot["wrong"]) / shown if shown else 100
     tot["dist_pct"] = 100 * tot["dist_right"] / tot["dist"] if tot["dist"] else 100
-    tot["pass"] = not tot["wrong"] and not tot["guide_bad"] and tot["man_pct"] >= 98 and tot["dist_pct"] >= 98 and bool(tot["dist"]) and not tot["blinks"]
+    bare = [x["drive"] + "." + x["fault"] for x in res if x["score"]["no_dist"] > 2]
+    if bare: print("NO DISTANCE: a turn stood without its number in " + " ".join(bare))
+    tot["pass"] = not bare and not tot["wrong"] and not tot["guide_bad"] and tot["man_pct"] >= 98 and tot["dist_pct"] >= 98 and bool(tot["dist"]) and not tot["blinks"]
     for x in res:
         s = x["score"]
         if s["wrong"] or s["missed"] or s["guide_bad"] or s["dist_right"] < .98 * s["dist"] or len(res) < 20:

@@ -133,6 +133,44 @@ int wn_shot_unpack(const uint8_t *b, long n, wn_image *im) {
     return 0;
 }
 
+/* pNNNN_DATE_TIME_sSTART.wns; without a start one of an earlier version: 0. The clock may stand at 1970 at every start,
+ * so the numbers alone tell what is older. */
+static int name_of(const char *name, int *no, int *start) {
+    const char *s = strrchr(name, '_');
+    if (name[0] != 'p' || (*no = atoi(name + 1)) < 1) return 0;
+    *start = s && s[1] == 's' ? atoi(s + 2) : 0;
+    return 1;
+}
+
+/* Takes away the oldest picture of the start that has the most, if that has more than this one. */
+static int make_room(wn_shots *s) {
+    enum { STARTS = 200 };
+    int start[STARTS], many[STARTS], n = 0, i, most = -1, no, of, least = 0;
+    char path[512], gone[512] = "";
+    struct dirent *e;
+    struct stat st;
+    DIR *d = opendir(s->dir);
+    if (!d) return 0;
+    while ((e = readdir(d))) {
+        if (!name_of(e->d_name, &no, &of)) continue;
+        for (i = 0; i < n && start[i] != of; i++) ;
+        if (i == STARTS) continue;
+        if (i == n) { start[n] = of; many[n++] = 0; }
+        many[i]++;
+    }
+    for (i = 0; i < n; i++) if (start[i] != s->start && (most < 0 || many[i] > many[most] || (many[i] == many[most] && start[i] < start[most]))) most = i;
+    if (most >= 0 && many[most] > s->count) {
+        rewinddir(d);
+        while ((e = readdir(d)))
+            if (name_of(e->d_name, &no, &of) && of == start[most] && (!least || no < least)
+                && snprintf(path, sizeof(path), "%s/%s", s->dir, e->d_name) < (int)sizeof(path)) { least = no; strcpy(gone, path); }
+    }
+    closedir(d);
+    if (!gone[0] || stat(gone, &st) != 0 || unlink(gone) != 0) return 0;
+    s->kept--; s->bytes -= (long)st.st_size;
+    return 1;
+}
+
 void wn_shots_open(wn_shots *s, const char *dir) {
     DIR *d;
     struct dirent *e;
@@ -144,22 +182,26 @@ void wn_shots_open(wn_shots *s, const char *dir) {
     while ((e = readdir(d))) {
         char path[512];
         struct stat st;
+        int no, of;
         if ((e->d_name[0] != 'p' && e->d_name[0] != 'd') || snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path)) continue;
-        if (stat(path, &st) == 0) { if (e->d_name[0] == 'p') s->count++; else s->others++; s->bytes += (long)st.st_size; }
+        if (stat(path, &st) == 0) { if (e->d_name[0] == 'p') s->kept++; else s->others++; s->bytes += (long)st.st_size; }
+        if (name_of(e->d_name, &no, &of)) { if (no > s->no) s->no = no; if (of > s->start) s->start = of; }
     }
+    s->start++;
     closedir(d);
 }
 
 /* Room for one more? With little room on the volume a few pictures all the same. */
-static int room(wn_shots *s, FILE *log) {
+static int room(wn_shots *s, int cockpit, FILE *log) {
     struct statvfs v;
     double left = 0;
     if (s->stopped) return 0;
     if (statvfs(s->dir, &v) == 0) left = (double)v.f_bavail * (double)(v.f_frsize ? v.f_frsize : v.f_bsize);
-    if (!s->said++) { fprintf(log, "pictures: %d kept so far, %.0f MB free\n", s->count + s->others, left / 1048576); fflush(log); }
-    if (s->bytes < WN_SHOTS_BYTES && (left >= WN_SHOTS_FREE || (left >= WN_SHOTS_FREE / 3 && s->count + s->others < 8))) return 1;
+    if (!s->said++) { fprintf(log, "pictures: %d kept so far, %.0f MB free\n", s->kept + s->others, left / 1048576); fflush(log); }
+    while ((s->bytes > WN_SHOTS_BYTES - WN_SHOTS_LARGEST || (cockpit && s->kept >= WN_SHOTS_MAX)) && make_room(s)) ;
+    if (s->bytes <= WN_SHOTS_BYTES - WN_SHOTS_LARGEST && (!cockpit || s->kept < WN_SHOTS_MAX) && (left >= WN_SHOTS_FREE || (left >= WN_SHOTS_FREE / 3 && s->kept + s->others < 8))) return 1;
     s->stopped = 1;
-    fprintf(log, "pictures: no more, %d kept, %ld kB, %.0f MB free\n", s->count + s->others, s->bytes / 1024, left / 1048576);
+    fprintf(log, "pictures: no more, %d kept, %ld kB, %.0f MB free\n", s->kept + s->others, s->bytes / 1024, left / 1048576);
     fflush(log);
     return 0;
 }
@@ -173,7 +215,7 @@ static int keep(wn_shots *s, const wn_image *im, const char *front, const char *
     uint8_t *b = wn_shot_pack(im, &n);
     if (!b) return -1;
     strftime(day, sizeof(day), "%Y%m%d_%H%M%S", localtime(&t));
-    snprintf(name, sizeof(name), "%s_%s.wns", front, day);
+    snprintf(name, sizeof(name), "%s_%s_s%d.wns", front, day, s->start);
     if (snprintf(path, sizeof(path), "%s/%s", s->dir, name) >= (int)sizeof(path) || !(f = fopen(path, "wb"))) { free(b); s->stopped = 1; return -1; }
     bad = fwrite(b, 1, (size_t)n, f) != (size_t)n;
     bad |= fclose(f) != 0;
@@ -196,17 +238,17 @@ int wn_shots_due(const wn_shots *s, const wn_reading *rd, long long now) {
 
 void wn_shots_look(wn_shots *s, const wn_image *im, const wn_reading *rd, long long now, FILE *log) {
     char front[16], what[128];
-    if (!wn_shots_due(s, rd, now) || !room(s, log)) return;
+    if (!wn_shots_due(s, rd, now) || !room(s, 1, log)) return;
     s->last_ms = now;
     s->was = *rd;
-    snprintf(front, sizeof(front), "p%04d", s->count + 1);
+    snprintf(front, sizeof(front), "p%04d", s->no + 1);
     snprintf(what, sizeof(what), "%s %s, %s %s", wn_status_name(rd->status), rd->turn ? wn_turn_name(rd->turn) : "-", rd->text, rd->why);
-    if (keep(s, im, front, what, log) == 0) { s->count++; s->losses += s->lost != 0; }
+    if (keep(s, im, front, what, log) == 0) { s->count++; s->kept++; s->no++; s->losses += s->lost != 0; }
 }
 
 void wn_shots_other(wn_shots *s, const wn_image *im, int display, FILE *log) {
     char front[16];
-    if (s->others >= WN_SHOTS_OTHERS || !room(s, log)) return;
+    if (s->others >= WN_SHOTS_OTHERS || !room(s, 0, log)) return;
     snprintf(front, sizeof(front), "d%d_%02d", display, s->others + 1);
     if (keep(s, im, front, "another display", log) == 0) s->others++;
 }

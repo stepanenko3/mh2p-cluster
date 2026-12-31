@@ -16,11 +16,13 @@ $CC $F $SAN main.c wn_reader.c wn_filter.c wn_state.c wn_shot.c wn_health.c wn_v
 $CC $F -O2 test/wn_read_tool.c wn_reader.c -o "$OUT/read" -lm
 $CC $F $SAN test/screen.c -o "$OUT/screen"
 "$OUT/unit" & u=$!; "$OUT/screen" & s=$!; wait $u; wait $s
+# the shell script needs a Korn shell; the unit has one
+for k in mksh ksh; do command -v $k > /dev/null && { sh test/logs.sh $k; break; }; done
 [ -n "$1" ] || { echo "no font named: the reader is not tested"; exit 0; }
 N=${COUNT:-360}
 gen() { "$PYTHON" test/make_frames.py "$OUT/$1" "$FONT" --count "$N" --h264 $2 --seed "$3"; }
 FONT=$1
-gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen lights "--signs --count 400" 717 & gen roads --roads 18 & gen bare --bare 19 & gen messages --messages 20 & gen half --half 21 & gen glass --glass 22 & gen glow --glow 23 & wait
+gen dark "" 11 & gen light --light 12 & gen none --negative 13 & gen more --more 14 & gen small --small 15 & gen lanes --lanes 16 & gen signs --signs 17 & gen lights "--signs --count 400" 717 & gen roads --roads 18 & gen bare --bare 19 & gen messages --messages 20 & gen half --half 21 & gen glass --glass 22 & gen glow --glow 23 & gen night --night 30 & wait
 gen glow_poor "--glow --poor" 24 & gen glass_poor "--glass --poor" 25 & gen signs_poor "--signs --poor" 131 & gen light_poor "--light --poor" 226 & gen day --day 28 & gen back --back 29 & wait
 rc=0
 for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$OUT/$d" "$OUT/read" || rc=1; done
@@ -41,6 +43,8 @@ for d in dark light none signs lights more small; do "$PYTHON" test/score.py "$O
 "$PYTHON" test/score.py "$OUT/glass" "$OUT/read" --need=90 --ring-unseen --plain-most=5 || rc=1
 # the same with the route shining through beside the arrow
 "$PYTHON" test/score.py "$OUT/glow" "$OUT/read" --need=90 --ring-unseen --plain-most=5 "--never=a hole, but no roundabout" || rc=1
+# the phone's grey card by night, with the bright route under the arrow, or as high as three lines of a street's name make it
+"$PYTHON" test/score.py "$OUT/night" "$OUT/read" --need=90 || rc=1
 # the same with the route right under the number of a roundabout's exit, and the flag as the phone draws it by day
 "$PYTHON" test/score.py "$OUT/day" "$OUT/read" --need=70 || rc=1
 # and on a worse screen: white at 235 of 255, dimmed, blurred

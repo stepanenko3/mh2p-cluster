@@ -28,7 +28,8 @@ static void look_for(wn_video *v, long long now) {
         && (p = mmap(NULL, HEAD, PROT_READ, MAP_SHARED, fd, 0)) != MAP_FAILED) {
         v->head = (const volatile uint32_t *)p;
         v->total = v->head[2];
-        v->since = now;
+        v->since = v->changed = v->looked = now;
+        v->run = 0;
     }
     close(fd);
 }
@@ -38,7 +39,13 @@ long wn_video_still(wn_video *v, long long now) {
     if (!v->head) look_for(v, now);
     if (!v->head || v->head[0] != MAGIC) return -1;
     total = v->head[2];
-    if (total != v->total) { v->total = total; v->since = now; }
+    if (total != v->total) {
+        /* looks that are far apart see bytes late */
+        v->run = now - v->changed < WN_VIDEO_GAP_MS + (now - v->looked) ? v->run + 1 : 1;
+        v->total = total; v->changed = now;
+        if (v->run >= WN_VIDEO_RUN) v->since = now;
+    }
+    v->looked = now;
     return (long)(now - v->since);
 }
 

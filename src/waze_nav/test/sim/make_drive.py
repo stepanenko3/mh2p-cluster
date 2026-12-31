@@ -39,6 +39,12 @@ DRIVES = {
     "miles": ("large", False, 25, [("right", 0, 2600, 1500, 28), ("right", 0, 1500, 0, 45), ("left", 0, 400, 0, 17), ("roundabout", 45, 300, 0, 13), ("uturn_left", 0, 150, 0, 9)], {"units": "ft"}),
     "circles": ("small", True, 26, [("roundabout", a, 170, 0, 9) for a in (0, 45, 90, 135, -45, -90, -135, 90, 90, 0)]),
     "gps_jumps": ("large", False, 27, [("left", 0, 400, 300, 7), ("left", 0, 460, 330, 8), ("left", 0, 360, 200, 9), ("left", 0, 260, 120, 8), ("left", 0, 150, 0, 9), ("right", 0, 220, 100, 8), ("right", 0, 160, 0, 9)]),
+    # a new turn as far away as the last one was, and 0 m, moving and for long
+    "equals": ("large", False, 32, [("left", 0, 60, 0, 6), ("left", 0, 0, 0, 5), ("right", 0, 0, 0, 5), ("left", 0, 40, 0, 4), ("right", 0, 10, 10, 6), ("left", 0, 60, 25, 4), ("right", 0, 30, 30, 5),
+        ("left", 0, 400, 291, 5), ("roundabout", 90, 300, 300, 5), ("left", 0, 1300, 1060, 5), ("right", 0, 1100, 1100, 5), ("number", 2, 200, 91, 6), ("number", 3, 100, 100, 5), ("uturn_left", 0, 0, 0, 5)]),
+    # a new turn that is at 0 m from its first picture on, after any distance, and for long (seen in a car: 15.8 s without a number)
+    "zero": ("large", False, 34, [("uturn_left", 0, 170, 120, 5), ("right", 0, 0, 0, 12), ("left", 0, 1300, 1200, 5), ("uturn_left", 0, 0, 0, 5), ("right", 0, 0, 0, 5), ("left", 0, 30, 10, 4), ("right", 0, 0, 0, 5),
+        ("number", 2, 0, 0, 5), ("left", 0, 12000, 11900, 5), ("roundabout", 90, 0, 0, 5)]),
     "lost": ("large", True, 28, [("left", 0, 200, 0, 9), ("uturn_left", 0, 300, 220, 5), ("right", 0, 90, 0, 6), ("right", 0, 140, 60, 5), ("uturn_left", 0, 500, 420, 6), ("left", 0, 260, 0, 13), ("right", 0, 330, 150, 9)]),
     "stops": ("small", False, 29, [("right", 0, 260, 0, 11), ("flag", 0, 320, 30, 14), (None, 0, 0, 0, 7), ("left", 0, 1400, 1200, 10), ("left", 0, 1200, 900, 14), (None, 0, 0, 0, 4), ("flag", 0, 200, 30, 10), (None, 0, 0, 0, 5)]),
     "moving_card": ("large", False, 30, [("left", 0, 900, 760, 8), ("place", 160, 40), ("left", 0, 760, 600, 9), ("place", 480, 10), ("left", 0, 600, 420, 9), ("size", .8), ("left", 0, 420, 250, 9), ("size", 1.2), ("place", 0, 80), ("left", 0, 250, 0, 13), ("right", 0, 200, 80, 8)]),
@@ -119,6 +125,7 @@ def label(m, units="m"):
         if m >= 160: v = max(1, round(m / 160.9344)); return "%d.%d" % (v // 10, v % 10), "mi", int(v * 160.9344 + .5)
         s = 50 if units == "ft" else 25
         v = max(s, int(math.ceil(m / .3048 / s)) * s); return "%d" % v, "ft", int(v * .3048 + .5)
+    if m == 0: return "0", "m", 0
     if m >= 1000: v = round(m / 100); return ("%d" % (v // 10) if v % 10 == 0 else "%d.%d" % (v // 10, v % 10)), "km", v * 100
     s = 50 if m >= 500 else 10
     v = max(10, int(math.ceil(m / s)) * s)

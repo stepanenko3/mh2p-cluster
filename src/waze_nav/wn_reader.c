@@ -386,7 +386,8 @@ static int find_cards(wn_reader *r, const wn_image *im, int light, int limit, in
             shape = card_shape(r, b, w, i, light == EVEN, &radius[found]);
         if (!shape && trim(r, b, w, i) && card_size(b, w, h, thin)) shape = card_shape(r, b, w, i, light == EVEN, &radius[found]);
         bw = (b->x1 - b->x0 + 1 + 2 * thin) * 2; bh = (b->y1 - b->y0 + 1 + 2 * thin) * 2;
-        if (!shape || (shape == 1 && (bh > 330 || bw < bh * 3 / 2)) || (shape > 1 && (light == 1 || (thin && !light)))) continue;
+        /* three lines of a street's name make the card nearly as high as wide; its corners stay small */
+        if (!shape || (shape == 1 && (bh > 330 || bw < (light == EVEN && radius[found] * 5 <= bh ? bh * 5 / 4 : bh * 3 / 2))) || (shape > 1 && (light == 1 || (thin && !light)))) continue;
         if (shape == 3) {
             int y0 = (all[i].y1 + thin) * 2 + 8;
             need(r, im, (all[i].x0 - thin) * 2, y0, bw, 1, 1);
@@ -1671,6 +1672,16 @@ static wn_status read_card(wn_reader *r, const wn_image *im, const wn_rect *c, i
     }
     if (total < 100) return WN_NO_CARD;
     for (i = 0, level = 0; i < 256; i++) if (hist[i] > hist[level]) level = i;
+    /* glass over a bright road is of many greys, each of fewer pixels than the writing's one white: then nine neighbours count
+     * together. A white card stays white */
+    if (light == EVEN && level > 250) {
+        int sum = 0, most = 0, at = level;
+        for (i = 0; i < 256; i++) {
+            sum += hist[i] - (i >= 9 ? hist[i - 9] : 0);
+            if (sum > most) { most = sum; at = i; }
+        }
+        for (i = at >= 8 ? at - 8 : 0, level = i; i <= at; i++) if (hist[i] > hist[level]) level = i;
+    }
     s.bg = level;
     out->light = light == EVEN ? level > 127 : light;
     /* the ink's level: the strongest contrast that at least 0.4 % of the card has */
@@ -2029,6 +2040,19 @@ static int foreign(const wn_image *im, const blob *b, int g, int tol, const blob
     return sides < 3;
 }
 
+/* Glass with a bright road under it: the ground gets lighter towards the arrow without any edge, and a fine eye ends it
+ * before or in the arrow. Then the rows above and below the arrow lead past it: how many of them have no step on the way
+ * from x down to left. */
+static int slope(const wn_image *im, int g, int x, int left, int top, int bottom) {
+    int y, i, rows = 0;
+    for (y = top; y <= bottom; y++) {
+        const uint8_t *p = im->px + (size_t)(y * 2) * im->stride;
+        for (i = x; i > left && abs(p[i * 2] - g) <= 32 && abs(p[i * 2] - p[(i - 1) * 2]) <= 8; i--) ;
+        rows += i == left;
+    }
+    return rows;
+}
+
 /* Without a card's outline - a part of it covered or off the picture, its edge blurred, or of the same grey as what lies
  * behind it - the writing leads: a digit first in its line, on even ground, with something as bright and at least about
  * as high to its left. ink: 0 black writing, 1 white. */
@@ -2050,7 +2074,7 @@ static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out,
     }
     for (i = 0; i < m && found < max; i++) {
         const blob *b = &all[i];
-        int H = b->y1 - b->y0 + 1, W = b->x1 - b->x0 + 1, lo = 255, hi = 0, off = 0, g, icon = 0, k;
+        int H = b->y1 - b->y0 + 1, W = b->x1 - b->x0 + 1, lo = 255, hi = 0, off = 0, g, icon = 0, k, big = -1, fine;
         int hist[256];
         blob box;
         if (H < 7 || H > 40 || W > H || W * 6 < H || b->x0 < 2 * H || b->x1 + 2 * H >= w || b->y0 < H / 2 || b->y1 + H / 2 >= h) continue;
@@ -2060,7 +2084,7 @@ static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out,
             if (j == i || a->x1 >= b->x0 || b->x0 - a->x1 > 4 * H) continue;
             if (abs(a->y1 - b->y1) * 100 <= H * 12 && ha * 10 < H * 12 && ha * 10 > H * 8 && b->x0 - a->x1 < H * 13 / 10) break;
             if (ha * 20 >= H * 11 && ha * 2 <= H * 7 &&
-                abs((a->y0 + a->y1) - (b->y0 + b->y1)) <= 3 * H) icon = 1;
+                abs((a->y0 + a->y1) - (b->y0 + b->y1)) <= 3 * H) { icon = 1; if (big < 0 || a->area > all[big].area) big = j; }
         }
         if (j < m || !icon) continue;
         for (k = 0; k < found; k++) if (b->x0 * 2 >= out[k].x && b->x1 * 2 < out[k].x + out[k].w && b->y0 * 2 >= out[k].y && b->y1 * 2 < out[k].y + out[k].h) break;
@@ -2081,6 +2105,7 @@ static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out,
             if ((j = foreign(im, b, g, k, &box)) != 1) break;
         }
         if (!k || j) continue;
+        fine = k < 24;
         /* room to the left: the ground may seem to end at a roundabout's dim ring, and half of it is no ring. But not
          * past the card's edge: there no row has any ground left, a ring is lower than the box */
         for (j = box.x0, k = j > H * 3 / 2 ? j - H * 3 / 2 : 0; j > k; j--) {
@@ -2088,6 +2113,10 @@ static int find_writing(wn_reader *r, const wn_image *im, int ink, wn_rect *out,
             if (!n) break;
         }
         box.x0 = j;
+        if (ink && fine && all[big].x0 - 2 < box.x0) {
+            j = all[big].x0 - 2 * H < 0 ? 0 : all[big].x0 - 2 * H;
+            if (slope(im, g, b->x0 - H / 2, all[big].x0 - H / 2 < 0 ? 0 : all[big].x0 - H / 2, box.y0, box.y1) * 3 >= H) box.x0 = j;
+        }
         out[found].x = box.x0 * 2; out[found].y = box.y0 * 2;
         out[found].w = (box.x1 - box.x0) * 2 + 1; out[found].h = (box.y1 - box.y0) * 2 + 1;
         found++;
