@@ -2,7 +2,7 @@
 """Draws cockpit pictures with a turn card, for the reader's tests: own shapes, own maps, no photos.
 
     python3 make_frames.py OUT FONT.ttf [--count N] [--seed S] [--h264] [--negative | --signs | --light | --more | --small | --lanes |
-                           --roads | --bare | --glass | --glow | --day | --half | --messages]
+                           --roads | --bare | --glass | --glow | --day | --half | --night | --messages]
 
 Writes OUT/*.pgm and OUT/truth.txt (name|turn|angle|metres). Needs Pillow and numpy, --h264 also PyAV.
 Copyright (c) 2026 the mh2p-cluster contributors. GPL-3.0-or-later.
@@ -242,6 +242,43 @@ def glass(rnd, font, name, angle, num, unit, glow=False, by_day=False):
         if name == "flag" and by_day and not n: out = day_flag(out, cw // 2 - 6 if middle else 60, 35 if middle else cy, rnd)
         im.paste(Image.fromarray(out.astype(np.float32)), (x, top))
     return Image.fromarray(np.clip(np.round(np.asarray(im)), 0, 255).astype(np.uint8))
+
+
+def night(rnd, font, name, angle, num, unit, high):
+    """The phone's grey card by night, as a Q8's cockpit showed it. With the bright route under the arrow its ground gets lighter
+    there by some 25 greys, without an edge, and it is as grey as the land around it; high: three lines of a street's name."""
+    land, base = (58, 62) if not high else (48, 52)
+    im = Image.new("L", (W, H), land)
+    d = ImageDraw.Draw(im)
+    for _ in range(rnd.randint(4, 12)):
+        d.line([(rnd.randint(-50, W + 50), rnd.randint(-50, H + 50)) for _ in range(rnd.randint(2, 4))], fill=rnd.choice((33, 40, 74)), width=rnd.randint(3, 22), joint="curve")
+    cw, ch = 328, 248 if high else 74
+    x, y = rnd.randint(40, W - cw - 40), rnd.randint(40, H - ch - 40)
+    if high:                                    # blocks of houses around it: their straight ends are not the card's
+        for _ in range(5):
+            bx, by = x + rnd.choice((-70, -50, -30, cw + 8)), y + rnd.randint(-40, ch - 40)
+            d.rectangle((bx - 40, by, bx + 24, by + rnd.randint(40, 160)), fill=rnd.choice((33, 40, 78, 82)))
+    gx = x + rnd.randint(68, 118)
+    if not high:                                # the route, striped as on a bridge
+        for k in range(-60, ch + 60, 9): d.line((gx + k * .12 - 9, y + k, gx + k * .12 + 9, y + k), fill=230, width=6)
+    big = Image.new("L", (cw * SS, ch * SS), 0)
+    ImageDraw.Draw(big).rounded_rectangle((0, 0, cw * SS - 1, ch * SS - 1), 36 * SS, fill=255)
+    mask = np.asarray(big.resize((cw, ch), Image.BOX), float) / 255
+    yy, xx = np.mgrid[0:ch, 0:cw]
+    ground = np.full((ch, cw), float(base))
+    if not high: ground += rnd.uniform(22, 28) * np.exp(-((xx + x - gx - yy * .12) / rnd.uniform(22, 30)) ** 2)
+    ground[:2] += 14; ground[-2:] += 14
+    sheet = Image.new("L", (cw * SS, ch * SS), 0)
+    sd, cy = ImageDraw.Draw(sheet), 62 if high else ch // 2
+    sd.text((158 * SS, (cy + 13) * SS), num + " " + unit, font=fonts(font, 600, 36 * SS), fill=255, anchor="ls")
+    if high:
+        for i, t in enumerate(("Old", "Harbour Bridge", "Street")): sd.text((31 * SS, (cy + 74 + i * 33) * SS), t, font=fonts(font, 600, 28 * SS), fill=255, anchor="ls")
+    draw_turn(sheet, name, angle, 86 * SS, cy * SS, 52 * SS, 255, 0, rnd)
+    share = np.asarray(sheet.resize((cw, ch), Image.BOX), float) / 255
+    was = np.asarray(im.crop((x, y, x + cw, y + ch)), float)
+    out = was * (1 - mask) + (ground * (1 - share) + 255 * share) * mask
+    im.paste(Image.fromarray(np.round(out).astype(np.uint8)), (x, y))
+    return im
 
 
 def seen_through(ground, cx, rnd, font):
@@ -588,6 +625,7 @@ def main():
     p.add_argument("--back", action="store_true", help="the way back through a roundabout, on every kind of card")
     p.add_argument("--glow", action="store_true", help="the same by day, the route shining through beside the arrow")
     p.add_argument("--day", action="store_true", help="the same, the route right under the number of a roundabout's exit, and the flag as drawn by day")
+    p.add_argument("--night", action="store_true", help="the phone's grey card by night: the bright route under it, or three lines of a street's name")
     p.add_argument("--messages", action="store_true", help="messages on glass over another app")
     p.add_argument("--poor", action="store_true", help="any of them as a worse screen shows it: white at 235, dimmed, blurred")
     a = p.parse_args()
@@ -598,6 +636,11 @@ def main():
         if a.negative:
             im, kind = negative(rnd, a.font, i)
             truth.append("none|0|0|" + kind)
+        elif a.night:
+            name = ("left", "right", "straight", "slight_left", "slight_right")[i % 5]
+            num, unit, m = distance(rnd)
+            im = night(rnd, a.font, name, 0, num, unit, i // 5 % 2)
+            truth.append("%s|0|%d|%s %s|%s" % (name, m, num, unit, ("glow", "high")[i // 5 % 2]))
         elif a.messages:
             name = (NAMES + ["roundabout", "flag", "number"])[i % (len(NAMES) + 3)]
             angle = rnd.choice((-90, -45, 0, 45, 90)) if name == "roundabout" else 1 + i % 9 if name == "number" else 0
