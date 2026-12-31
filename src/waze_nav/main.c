@@ -18,6 +18,7 @@
 #include "wn_shot.h"
 #include "wn_source.h"
 #include "wn_state.h"
+#include "wn_video.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,8 +62,8 @@ static FILE *g_log;
 #define LOG_KEPT 90000
 static long g_left = LOG_MAX;
 #define CHAT(...) do { if (g_left > LOG_KEPT) { LOG(__VA_ARGS__); if (g_left <= LOG_KEPT) LOG("no more of the single readings"); } } while (0)
-#define LOG(...) do { if (g_left > 0) { time_t t_ = time(NULL); struct tm *m_ = localtime(&t_); \
-    g_left -= fprintf(g_log, "%02d:%02d:%02d ", m_->tm_hour, m_->tm_min, m_->tm_sec); \
+#define LOG(...) do { if (g_left > 0) { struct timeval v_; time_t t_; struct tm *m_; gettimeofday(&v_, NULL); t_ = v_.tv_sec; m_ = localtime(&t_); \
+    g_left -= fprintf(g_log, "%02d:%02d:%02d.%03d ", m_->tm_hour, m_->tm_min, m_->tm_sec, (int)(v_.tv_usec / 1000)); \
     g_left -= fprintf(g_log, __VA_ARGS__); fputc('\n', g_log); fflush(g_log); } } while (0)
 
 static int same(const wn_shown *a, const wn_shown *b) {
@@ -75,13 +76,14 @@ static const char *opt(const char *a, const char *name) {
 }
 
 int main(int argc, char **argv) {
-    const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video";
+    const char *state_path = "/tmp/cluster_cp.state", *session = "/tmp/altscreen_session", *video = "/tmp/altscreen_video", *ring = WN_VIDEO_RING;
     const char *mode = "", *src = "2", *log_path = NULL, *shots_dir = NULL, *dir = NULL, *from = "/tmp", *mark = NULL, *v;
     wn_rect area = { 0, 0, 0, 0 };
     int may = 0, might = 0, cleanup = 0, every = 400, pace, cost = -1, seconds = 0, i, show, trial, probe;
     wn_source *source = NULL;
     wn_reader *reader = NULL;
     wn_filter filter;
+    wn_video phone;
     static wn_state state;
     static wn_shots shots;
     wn_st st = WN_ST_NONE, prev_st = WN_ST_NONE;
@@ -91,7 +93,9 @@ int main(int argc, char **argv) {
     int failed = 0, opened = 0;         /* failed: in a row */
     long grey_ms = 0, grey_was = 0, grey, frames = 0, fails = 0, oks = 0, writes = 0, lost = 0, last_changes = 0, frames0 = 0;
     long long read0 = 0, find0 = 0, slowest0 = 0;
-    long blanks = 0;
+    long blanks = 0, still = 0, stood = 0, stands = 0;      /* stood: the video stands still, for so long; stands: how often it did */
+    long long looked = 0, before = 0;   /* the last look; how long before the first one with the turn that was */
+    int told = 0, watched = 1;
     long long last_ok = 0, blank_since = -1;
     int alive = 0, mine = 0, odd_logged = 0, reported = 0;
     wn_shown put;
@@ -102,6 +106,7 @@ int main(int argc, char **argv) {
         else if ((v = opt(argv[i], "--state"))) state_path = v;
         else if ((v = opt(argv[i], "--session"))) session = v;
         else if ((v = opt(argv[i], "--video"))) video = v;
+        else if ((v = opt(argv[i], "--ring"))) ring = v;
         else if ((v = opt(argv[i], "--source"))) src = v;
         else if ((v = opt(argv[i], "--log"))) log_path = v;
         else if ((v = opt(argv[i], "--shots"))) shots_dir = v;
@@ -136,6 +141,7 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_stop); signal(SIGINT, on_stop); signal(SIGHUP, on_stop);
     signal(SIGALRM, on_alarm);
     LOG("waze_nav " WN_VERSION ", mode %s", mode);
+    wn_video_init(&phone, ring);
     wn_filter_init(&filter, 1000 + (int)(time(NULL) % 20000));
     memset(&last_rd, 0, sizeof(last_rd));
     memset(&put, 0, sizeof(put));
@@ -155,6 +161,15 @@ int main(int argc, char **argv) {
             if (a != alive) LOG("CarPlay map %s", a ? "on" : "off");
             alive = a;
         }
+        /* The phone's video stands still: what is on the display is old, however well it reads, and nothing is shown. */
+        still = alive ? wn_video_still(&phone, t) : 0;
+        if (alive && (still >= 0) != watched) { watched = still >= 0; LOG("the phone's video %s", watched ? "can be watched" : "cannot be watched: no ring"); }
+        if (still >= WN_VIDEO_STILL_MS) {
+            if (!stood) { stands++; CHAT("the phone's video stands still: its last picture is an old one"); }
+            stood = still;
+            if (filter.now.active) changed = 1;
+            wn_filter_reset(&filter);
+        } else if (stood) { CHAT("%s after %ld ms", alive ? "the phone's video goes on" : "the map is off", stood); stood = 0; }
         st = wn_state_poll(&state);
         if (st == WN_ST_NONE && prev_st != WN_ST_NONE && access(state_path, F_OK) == 0) { usleep(1000); st = wn_state_poll(&state); }
         if (st != prev_st && !(prev_st == WN_ST_FREE && st == WN_ST_OURS) && !(prev_st == WN_ST_OURS && st == WN_ST_FREE)) {
@@ -184,7 +199,7 @@ int main(int argc, char **argv) {
         if (may && !might && filter.now.active) changed = 1;
         might = may;
 
-        if (t >= next_frame && alive && (probe || free_since >= 0)) {
+        if (t >= next_frame && alive && !stood && (probe || free_since >= 0)) {
             wn_image im;
             next_frame = t + pace;
             if (!source && t >= tries) {
@@ -242,6 +257,8 @@ int main(int argc, char **argv) {
                     rd.print = wn_print(&im, &round);
                 }
                 if (free_since >= 0 && wn_filter_push(&filter, blank ? NULL : &rd, t)) changed = 1;
+                if (filter.cand.count == 1 && filter.cand.first == t) before = looked ? t - looked : 0;
+                looked = t;
                 /* A turn seen for the first time, or its card gone: the look that confirms it comes sooner. But not so soon
                  * that it finds the same picture: one caught while the card changes, half old and half new, would confirm itself. */
                 if (filter.gone || (blank && filter.now.active)) next_frame = t + (pace < 200 ? pace / 2 : 100);
@@ -278,7 +295,12 @@ int main(int argc, char **argv) {
             st = wn_state_poll(&state);                 /* again, right before writing */
             if (filter.now.active && (st == WN_ST_FREE || (st == WN_ST_OURS && (!mine || !same(&put, &filter.now))))) {
                 if (st == WN_ST_FREE && mine) lost++;
-                if (wn_state_show(&state, &filter.now) == 0) { mine = 1; put = filter.now; writes++; }
+                if (wn_state_show(&state, &filter.now) == 0) {
+                    mine = 1; put = filter.now; writes++;
+                    if (put.id != told) CHAT("#%d written %lld ms after the first picture with it (the look before that one: %lld ms earlier)",
+                                             put.id, now_ms() - filter.first_ms, before);
+                    told = put.id;
+                }
             } else if (!filter.now.active && st == WN_ST_OURS) {
                 wn_state_clear(&state);
                 mine = 0;
@@ -287,8 +309,8 @@ int main(int argc, char **argv) {
         if (t >= next_report) {
             next_report = t + 60000;
             if (alive) LOG("minute: %ld pictures (%ld with a turn, %ld failed), read %lld ms (%ld of it grey), find %lld ms, slowest %lld ms, "
-                "%ld records of the phone's, %ld written, %ld written over by the phone, processor %.1f %%; this minute: %ld pictures, read %lld ms, find %lld ms, slowest %lld ms, every %d ms",
-                frames, oks, fails, frames ? read_ms / frames : 0, frames ? grey_ms / frames : 0, frames ? find_ms / frames : 0, slowest, state.changes, writes, lost,
+                "%ld records of the phone's, %ld written, %ld written over by the phone, video still %ld times, processor %.1f %%; this minute: %ld pictures, read %lld ms, find %lld ms, slowest %lld ms, every %d ms",
+                frames, oks, fails, frames ? read_ms / frames : 0, frames ? grey_ms / frames : 0, frames ? find_ms / frames : 0, slowest, state.changes, writes, lost, stands,
                 100.0 * (double)(clock() - cpu0) / CLOCKS_PER_SEC / ((double)(t - start) / 1000.0),
                 frames - frames0, frames > frames0 ? (read_ms - read0) / (frames - frames0) : 0,
                 frames > frames0 ? (find_ms - find0) / (frames - frames0) : 0, slowest0, pace);
@@ -302,6 +324,7 @@ int main(int argc, char **argv) {
     LOG("waze_nav ends: %ld pictures, %ld with a turn, %ld records of the phone's, %ld written, %ld written over", frames, oks, state.changes, writes, lost);
     wn_source_close(source);
     wn_reader_free(reader);
+    wn_video_close(&phone);
     wn_state_close(&state);
     return 0;
 }

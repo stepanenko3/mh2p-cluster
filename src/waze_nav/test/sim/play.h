@@ -5,6 +5,7 @@
  *   frame FILE   the display shows FOLDER/FILE (a .wns of wn_shot.h, or a .pgm) from now on
  *   blind 1|0    reading the display fails
  *   map 1|0      the CarPlay map is on the cockpit (its two marker files)
+ *   video 0|1    the phone's video stops: no new bytes in WORK/ring, the header of altscreen.c's ring; the picture stays
  *   state FILE   the phone's library writes this record, the way dio_cluster.so does
  *   crash        the program dies (sim only)
  *   end

@@ -11,10 +11,18 @@ typedef struct { long long t; char verb[8], arg[64]; } event;
 char play_folder[256];
 static char g_work[256], g_frame[64], g_last[8192];
 static event *g_ev;
-static int g_n, g_i, g_blind, g_fd = -1, g_last_n = -1;
+static int g_n, g_i, g_blind, g_fd = -1, g_last_n = -1, g_ring = -1, g_still;
+static uint32_t g_total = 0xffff0000u;           /* wraps on the way, as it does in a car every 4 GB */
 static long long g_look;
 
 static const char *in_work(const char *n) { static char p[400]; snprintf(p, sizeof(p), "%s/%s", g_work, n); return p; }
+
+/* Some more of the phone's video: magic, write_pos, total_bytes, flags. */
+static void video(void) {
+    uint32_t h[4] = { 0x48323634u, 0, 0, 1 };
+    h[2] = g_total += 9000; h[1] = g_total % (2 * 1024 * 1024);
+    if (pwrite(g_ring, h, sizeof(h), 0) != (ssize_t)sizeof(h)) perror("play: ring");
+}
 
 int play_load(const char *folder, const char *work) {
     char line[256], path[400];
@@ -34,7 +42,9 @@ int play_load(const char *folder, const char *work) {
     fclose(f);
     unlink(in_work("session")); unlink(in_work("video"));
     g_fd = open(in_work("cluster_cp.state"), O_RDWR | O_CREAT | O_TRUNC, 0644);
-    return g_fd < 0 || !g_n ? -1 : 0;
+    g_ring = open(in_work("ring"), O_RDWR | O_CREAT | O_TRUNC, 0644);
+    video();
+    return g_fd < 0 || g_ring < 0 || !g_n ? -1 : 0;
 }
 
 static void touch(const char *n, int on) {
@@ -70,11 +80,12 @@ long long play_next(void) { return g_i < g_n && g_ev[g_i].t < g_look ? g_ev[g_i]
 int play_until(long long t) {
     while (play_next() <= t) {
         event *e;
-        if (!(g_i < g_n && g_ev[g_i].t <= g_look)) { look(g_look); g_look += 250; continue; }
+        if (!(g_i < g_n && g_ev[g_i].t <= g_look)) { look(g_look); if (!g_still) video(); g_look += 250; continue; }
         e = &g_ev[g_i++];
         if (!strcmp(e->verb, "frame")) snprintf(g_frame, sizeof(g_frame), "%s", e->arg);
         else if (!strcmp(e->verb, "blind")) g_blind = atoi(e->arg);
         else if (!strcmp(e->verb, "map")) { touch("session", atoi(e->arg)); touch("video", atoi(e->arg)); }
+        else if (!strcmp(e->verb, "video")) g_still = !atoi(e->arg);
         else if (!strcmp(e->verb, "state")) phone_writes(e->arg);
         else if (!strcmp(e->verb, "crash")) return 1;
         else if (!strcmp(e->verb, "end")) return 2;

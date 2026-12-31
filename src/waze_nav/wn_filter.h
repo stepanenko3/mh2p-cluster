@@ -21,10 +21,11 @@ typedef struct {
 typedef struct {
     wn_shown now;
     long long last_ms;          /* the last reading that fitted */
+    long long first_ms;         /* the first reading of the turn shown; for the log */
     wn_rect place;              /* its card */
     int gone;                   /* looks since then that found no card there */
     int odd;                    /* looks since then that found an unknown turn there */
-    struct { wn_turn turn; int angle; long meters; int count; long long ms; uint32_t print; long long since; } cand;   /* since: that picture */
+    struct { wn_turn turn; int angle; long meters; int count; long long ms; uint32_t print; long long since, first; } cand;   /* since: that picture */
 } wn_filter;
 
 #define WN_FILTER_HOLD_MS 2600      /* and the look that finds it over: 3 s */

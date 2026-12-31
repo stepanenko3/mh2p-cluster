@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,6 +43,7 @@ void sim_sleep(long us) {
     while (!g_over && play_next() <= until) { if (play_next() > g_now) g_now = play_next(); step(); }
     g_now = until;
 }
+int sim_wall(struct timeval *v) { long long n = sim_now() - 1000000; v->tv_sec = (time_t)(n / 1000); v->tv_usec = (int)(n % 1000 * 1000); return 0; }
 time_t sim_time(time_t *t) { time_t v = (time_t)((sim_now() - 1000000) / 1000); if (t) *t = v; return v; }
 
 int sim_read(wn_reader *r, const wn_image *im, wn_reading *o) {
@@ -85,7 +87,7 @@ int wn_source_grab(wn_source *s, wn_image *out) {
 }
 
 int main(int argc, char **argv) {
-    static char st[400], se[400], vi[400];
+    static char st[400], se[400], vi[400], ri[400];
     static char *av[32];
     char *clean[4];
     volatile int pause = 5;
@@ -95,7 +97,8 @@ int main(int argc, char **argv) {
     snprintf(st, sizeof(st), "--state=%s/cluster_cp.state", argv[2]);
     snprintf(se, sizeof(se), "--session=%s/session", argv[2]);
     snprintf(vi, sizeof(vi), "--video=%s/video", argv[2]);
-    av[n++] = argv[0]; av[n++] = st; av[n++] = se; av[n++] = vi;
+    snprintf(ri, sizeof(ri), "--ring=%s/ring", argv[2]);
+    av[n++] = argv[0]; av[n++] = st; av[n++] = se; av[n++] = vi; av[n++] = ri;
     for (i = 3; i < argc && n < 30; i++)
         if (!strcmp(argv[i], "--real")) g_real = 1;
         else if (!strncmp(argv[i], "--cost=", 7)) g_cost = atoi(argv[i] + 7);
