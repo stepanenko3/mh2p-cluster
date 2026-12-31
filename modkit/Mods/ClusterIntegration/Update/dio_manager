@@ -92,16 +92,38 @@ if [ "$DIO_PRELOAD" = /mnt/app/eso/bin/apps/cluster/altscreen.so ] &&
     fi
 fi
 
+# The same for the other hooks. When dio_manager crashes, or fails within 3 s,
+# three times in a row and carplay_wired.so is not (or no longer) with it, one
+# of them is the likely cause: it is started without any of them until the unit
+# restarts, so that CarPlay itself works without the card. Exits from outside
+# (slay at an install, 143 or 137) do not count.
+DIO_HOOKS_FAILS=/tmp/dio_hooks_fails
+dio_hf=0
+[ -f $DIO_HOOKS_FAILS ] && read dio_hf < $DIO_HOOKS_FAILS
+case "$dio_hf" in ''|*[!0-9]*) dio_hf=0 ;; esac
+DIO_HOOKS=1
+if [ "$dio_hf" -ge 3 ]; then
+    echo "dio_preload: all hooks left out ($dio_hf early failures of dio_manager with them, $DIO_HOOKS_FAILS)" >> $DIO_PRELOAD_LOG
+    DIO_HOOKS=0
+    DIO_WIRED=""
+fi
+
 # The turn hook's state file outlives dio_manager, which ends with every
 # CarPlay connection: after a change from wireless to cable the cockpit kept
-# the last turn of the old connection. A new start begins with "no route".
-if [ -f /tmp/cluster_cp.state ]; then
-    { echo "@cluster_cp"; echo "session_active:b:false"; } > /tmp/cluster_cp.state 2>/dev/null
-fi
+# the last turn of the old connection. "No route" goes in when dio_manager
+# ends (below) and, in case this script was killed with it, before the start.
+no_route() {
+    if [ -f /tmp/cluster_cp.state ]; then
+        { echo "@cluster_cp"; echo "session_active:b:false"; } > /tmp/cluster_cp.state 2>/dev/null
+    fi
+}
+no_route
 
 echo -e "\ndio_date: $(date)"  >> $DIO_PRELOAD_LOG
 
-if [ -f $DIO_PRELOAD ]; then
+if [ $DIO_HOOKS -eq 0 ]; then
+    :
+elif [ -f $DIO_PRELOAD ]; then
     export LD_PRELOAD=$DIO_PRELOAD
     echo "dio_preload: $DIO_PRELOAD" found >> $DIO_PRELOAD_LOG
     if [ -n "$DIO_PHONE" ]; then
@@ -146,7 +168,26 @@ fi
 
 /mnt/app/eso/bin/apps/dio_manager.real "$@"
 rc=$?
+dio_up=$SECONDS
 echo "dio_exit: $rc" >> $DIO_PRELOAD_LOG
+# No CarPlay now: its turn, its session and its map go at once. After a crash
+# they stayed until the next connection, the last map picture in the cockpit.
+no_route
+rm -f /tmp/altscreen_session /tmp/altscreen_video 2>/dev/null
+dio_early=0
+case $rc in
+    0|129|130|137|143|257|258|265|271) ;;       # fine, or stopped from outside
+    *) [ "$dio_up" -lt 3 ] && dio_early=1 ;;
+esac
+# ILL, ABRT, FPE, BUS, SEGV, as 128 + signal or 256 + signal
+case $rc in 132|134|136|138|139|260|262|264|266|267) [ "$dio_up" -lt 20 ] && dio_early=1 ;; esac
+if [ $dio_early -eq 0 ]; then
+    [ $DIO_HOOKS -eq 1 ] && rm -f $DIO_HOOKS_FAILS
+elif [ $DIO_HOOKS -eq 1 ] && [ -z "$DIO_WIRED" ]; then
+    dio_hf=$((dio_hf + 1))
+    echo $dio_hf > $DIO_HOOKS_FAILS
+    echo "dio_hooks: dio_manager ended with $rc after $dio_up s with the hooks, early failure $dio_hf of 3" >> $DIO_PRELOAD_LOG
+fi
 if [ -n "$DIO_WIRED" ]; then
     if [ $rc -ne 0 ] && [ "$SECONDS" -lt 20 ]; then
         dio_wf=$((dio_wf + 1))
