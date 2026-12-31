@@ -103,8 +103,14 @@ wn_st wn_state_poll(wn_state *s) {
     return WN_ST_FREE;
 }
 
+/* The number the JAR makes of a distance: full tens, from a kilometre on hundreds, from 20 km on kilometres. */
+static long reads(long m) {
+    return m < 1 ? 0 : m < 995 ? (m + 5) / 10 * 10 : m < 20000 ? (m + 50) / 100 * 100 : (m + 500) / 1000 * 1000;
+}
+
 int wn_state_record(const wn_state *s, const wn_shown *t, char *buf, int n) {
     char road[24] = "", dist[64];
+    long m = t->meters + s->nudge;
     int type = 3, side = 0, jt = 0, a = 0, k;
     switch (t->turn) {          /* CarPlayManeuverMapper's MT_ numbers */
     case WN_KEEP_LEFT:    type = 13; a = -45; break;
@@ -124,9 +130,11 @@ int wn_state_record(const wn_state *s, const wn_shown *t, char *buf, int n) {
     default: break;
     }
     /* The JAR drops a distance of 0 and keeps the last one. One below 0 it takes from the slot only; its division by ten
-     * makes a 0 of -2 and -3 (-1 is what it begins with, and would not be news to it). */
-    if (t->meters < 1) snprintf(dist, sizeof(dist), "dist_to_maneuver:n:-1\nslot_0_distance:n:%d\n", s->nudge ? -3 : -2);
-    else snprintf(dist, sizeof(dist), "dist_to_maneuver:n:%ld\n", t->meters + (s->nudge && !(t->turn == WN_ARRIVE && t->meters == 70)));
+     * makes a 0 of -2 to -5 (-1 is what it begins with, and would not be news to it). */
+    /* the flag stays up to 70 m only */
+    if (reads(m) != reads(t->meters) || (t->turn == WN_ARRIVE && t->meters == 70)) m = t->meters - s->nudge;
+    if (t->meters < 1) snprintf(dist, sizeof(dist), "dist_to_maneuver:n:-1\nslot_0_distance:n:%d\n", -2 - s->nudge);
+    else snprintf(dist, sizeof(dist), "dist_to_maneuver:n:%ld\n", m);
     k = snprintf(buf, (size_t)n, MARK "session_active:b:true\nsource_supports_rg:n:1\nroute_state:n:1\n"
                  "%sslot_count:n:1\ncurrent_slot:n:0\nslot_0_type:n:%d\nslot_0_iap_idx:n:%d\n"
                  "slot_0_driving_side:n:%d\nslot_0_junction_type:n:%d\nslot_0_exit_angle:n:%d\n%s"
@@ -144,11 +152,6 @@ static int put(wn_state *s, char *buf, int n) {
     if (pwrite(s->fd, buf, (size_t)total, 0) != total) return -1;
     s->size = total;
     return total;
-}
-
-/* The number the JAR makes of a distance: full tens, from a kilometre on hundreds, from 20 km on kilometres. */
-static long reads(long m) {
-    return m < 1 ? 0 : m < 995 ? (m + 5) / 10 * 10 : m < 20000 ? (m + 50) / 100 * 100 : (m + 500) / 1000 * 1000;
 }
 
 long wn_state_say(wn_state *s, const wn_shown *now, long long now_ms) {
@@ -180,7 +183,7 @@ int wn_state_show(wn_state *s, const wn_shown *t) {
         if (fstat(s->fd, &st) == 0) s->ino = (long)st.st_ino;
         s->look = 100; s->size = 0;
     }
-    if (s->free_seen) { s->free_seen = 0; s->nudge = s->shown && !s->nudge; s->shown = 1; }
+    if (s->free_seen) { s->free_seen = 0; s->nudge = s->shown ? (s->nudge + 1) % 3 : s->first; s->shown = 1; }
     r = put(s, buf, wn_state_record(s, t, buf, sizeof(buf)));
     if (r < 0) return -1;
     s->our_len = r;

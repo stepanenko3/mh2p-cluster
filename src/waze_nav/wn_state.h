@@ -36,7 +36,7 @@ typedef struct {
     char last[WN_ST_MAX + 1];           /* the phone's last record with no turns */
     int last_len;
     int size;                           /* the file's, at the last poll */
-    int free_seen, shown, nudge;               /* see wn_state_show() */
+    int free_seen, shown, nudge, first; /* see wn_state_show() */
     int say_id, say_angle;              /* see wn_state_say(): the manoeuvre, */
     wn_turn say_turn;
     long said, step;                    /* its last distance; the one said before it, -1 none */
@@ -60,7 +60,9 @@ long wn_state_say(wn_state *s, const wn_shown *now, long long now_ms);
  * there is made then, for everyone to write, as dio_cluster.so may run as another user.
  * The JAR may have seen the phone's record in between: then it cleared the box, but still takes a distance it was
  * given before as sent, and the box would stay without one until the next step. So a turn put back over the phone's
- * record says one metre more every other time; the JAR shows full tens (hundreds from a kilometre on). */
+ * record says none, one or two metres more in turn; the JAR shows full tens (hundreds from a kilometre on). Three
+ * values, as the JAR, which looks every 250 ms, may have missed the last one. first: the metres more of the first
+ * record. After a crash the JAR still has a distance of the program before, so main.c says 3. */
 int wn_state_show(wn_state *s, const wn_shown *t);
 /* Takes our record back: the phone's last one, or one without a turn. */
 int wn_state_clear(wn_state *s);

@@ -200,7 +200,7 @@ def score(rows, guides, off, still, end, shown, slow=400):
             r["right"] += 1; r["dist"] += 1
             near = rows[max(0, bisect.bisect_right(times, t - LAG) - 1):bisect.bisect_right(times, t)]
             said = [x[4] for x in near if x[5] == cur[5]]
-            m = v[3] - 1 if v[3] and v[3] not in said else v[3]        # a metre more now and then: wn_state.h
+            m = next((v[3] - k for k in (0, 1, 2, 3, -1, -2, -3) if v[3] and v[3] - k in said), v[3])      # a few metres more in turn: wn_state.h
             if m is None: r["no_dist"] += 1; r["dist"] -= 1; marks.append((t, "nodist")); continue
             d_ok = m in said
             r["dist_right"] += d_ok; r["dist_err"].append(abs(m - cur[4]))

@@ -166,8 +166,10 @@ static void state_tests(void) {
     /* put back over the phone's record it says another distance, so the JAR sends it again; the next one is as before */
     wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:301\n") != NULL, "a metre more: %s", c);
     wn_state_poll(&s); wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:301\n") != NULL, "no phone between: the same");
+    phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:302\n") != NULL, "two: the JAR may have missed the last one, and has 300 still");
     phone_put(fd, b, n); wn_state_poll(&s); wn_state_show(&s, &t); slurp(c, sizeof(c)); OK(strstr(c, "maneuver:n:300\n") != NULL, "and back");
-    s.nudge = 1; t.turn = WN_ARRIVE; t.meters = 70; wn_state_record(&s, &t, c, sizeof(c)); OK(strstr(c, "maneuver:n:70\n") != NULL, "the flag stays");
+    s.nudge = 2; t.meters = 994; wn_state_record(&s, &t, c, sizeof(c)); OK(strstr(c, "maneuver:n:992\n") != NULL, "still 990 m: %s", c);
+    s.nudge = 1; t.turn = WN_ARRIVE; t.meters = 70; wn_state_record(&s, &t, c, sizeof(c)); OK(strstr(c, "maneuver:n:69\n") != NULL, "the flag stays");
     s.nudge = 0;
     phone_put(fd, b, n); wn_state_poll(&s);
     /* what makes the JAR show a turn is shorter than the shortest record of a guiding phone */

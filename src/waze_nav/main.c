@@ -121,6 +121,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "waze_nav " WN_VERSION ": unknown option %s\n", argv[i]); return 2; }
     }
     wn_state_init(&state, state_path);
+    state.first = 3;
     if (cleanup) {
         st = wn_state_poll(&state);
         return (st == WN_ST_OURS || st == WN_ST_MIXED) && wn_state_clear(&state) != 0 ? 1 : 0;
