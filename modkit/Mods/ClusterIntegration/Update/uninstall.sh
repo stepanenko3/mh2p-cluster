@@ -327,7 +327,7 @@ done
 [[ -f "$CLUSTER_DIR/aa_navprobe.so" ]] && backup_and_remove "$CLUSTER_DIR/aa_navprobe.so"
 [[ -f "$CLUSTER_DIR/aa_navprobe_off" ]] && rm -f "$CLUSTER_DIR/aa_navprobe_off" && print "remove:            $CLUSTER_DIR/aa_navprobe_off" && note "remove $CLUSTER_DIR/aa_navprobe_off"
 [[ -f "$CLUSTER_DIR/aa_nav.so" ]] && backup_and_remove "$CLUSTER_DIR/aa_nav.so"
-for f in aa_insets_off aa_arrival aa_arrival_line aa_arrival_line_off aa_navprobe_version aa_version aa_hide_turncard; do
+for f in roundabout_nohold turn_anim_nogap aa_insets_off aa_arrival aa_arrival_line aa_arrival_line_off aa_navprobe_version aa_version aa_hide_turncard; do
     [[ -f "$CLUSTER_DIR/$f" ]] && rm -f "$CLUSTER_DIR/$f" && print "remove:            $CLUSTER_DIR/$f" && note "remove $CLUSTER_DIR/$f"
 done
 backup_and_remove "$CLUSTER_DIR/altscreen_pf.sh"

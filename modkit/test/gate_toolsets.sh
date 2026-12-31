@@ -493,6 +493,28 @@ printf 'turn_animation=99999\n' > "$SF"; out=$(run)
 # since beta 6 the turn animation is on without a line, where the box or the head-up display's arrow is
 rm -f "$SF"; out=$(run)
 [[ "$(cat $TA 2>/dev/null)" == 300 && -x $AC/maneuver_render && -f $AC/komo_rename ]] && echo "$out" | grep -q 'turn animation:    ON from 300 m (on by default, turn_animation=0 in settings.txt turns it off' && echo "$out" | grep -q 'window names:      ON' && res "S no settings.txt: the turn animation is on by default, Audi's windows get their other names" PASS || { res "S turn animation by default" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|window names'; }
+# roundabout_hold and turn_gap: on without a file, 0 puts in the file the JAR looks for at every turn
+NH=$AC/roundabout_nohold; NG=$AC/turn_anim_nogap
+[[ ! -e $NH && ! -e $NG ]] && ! echo "$out" | grep -qE 'roundabout hold:|turn gap:' && res "S roundabout_hold and turn_gap not set: as before, no file, no word" PASS || { res "S roundabout_hold, turn_gap default" FAIL; ls $AC; echo "$out" | grep -E 'roundabout hold|turn gap'; }
+printf 'roundabout_hold=0\nturn_gap=0\n' > "$SF"; out=$(run)
+[[ -f $NH && -f $NG && -f $TA ]] && echo "$out" | grep -q 'roundabout hold:   OFF (roundabout_hold=0' && echo "$out" | grep -q 'turn gap:          OFF (turn_gap=0' && res "S roundabout_hold=0, turn_gap=0: both files in" PASS || { res "S roundabout_hold=0, turn_gap=0" FAIL; ls $AC; echo "$out" | grep -E 'roundabout hold|turn gap|WARN'; }
+out=$(run)
+[[ -f $NH && -f $NG && $(grep -c "add $NH\$" "$MOD_PATH/Backup/manifest.txt") == 1 && $(grep -c "add $NG\$" "$MOD_PATH/Backup/manifest.txt") == 1 ]] && echo "$out" | grep -q 'roundabout hold:   OFF' && echo "$out" | grep -q 'turn gap:          OFF' && res "S both on the next run: they stay, noted once" PASS || { res "S roundabout_hold, turn_gap again" FAIL; grep -E 'nohold|nogap' "$MOD_PATH/Backup/manifest.txt"; }
+printf 'roundabout_hold=1\nturn_gap=0\n' > "$SF"; out=$(run)
+[[ ! -e $NH && -f $NG ]] && echo "$out" | grep -q "roundabout hold:   removed $NH" && echo "$out" | grep -q 'roundabout hold:   ON (roundabout_hold=1' && res "S roundabout_hold=1: its file out, the other one stays" PASS || { res "S roundabout_hold=1" FAIL; ls $AC; echo "$out" | grep -E 'roundabout hold|turn gap'; }
+printf 'roundabout_hold=0\nturn_gap=1\n' > "$SF"; out=$(run)
+[[ -f $NH && ! -e $NG ]] && echo "$out" | grep -q "turn gap:          removed $NG" && echo "$out" | grep -q 'turn gap:          ON (turn_gap=1' && res "S turn_gap=1: its file out, the other one stays" PASS || { res "S turn_gap=1" FAIL; ls $AC; echo "$out" | grep -E 'roundabout hold|turn gap'; }
+printf 'roundabout_hold=0\nturn_gap=0\n' > "$SF"; run >/dev/null; rm -f "$SF"; out=$(run)
+[[ ! -e $NH && ! -e $NG ]] && echo "$out" | grep -q "removed $NH" && echo "$out" | grep -q "removed $NG" && res "S both lines taken out: back to the default, files out" PASS || { res "S roundabout_hold, turn_gap taken out" FAIL; ls $AC; }
+printf 'roundabout_hold=2\nturn_gap=off\n' > "$SF"; out=$(run)
+[[ ! -e $NH && ! -e $NG ]] && echo "$out" | grep -q 'WARN line ignored (no known key=value): roundabout_hold=2' && echo "$out" | grep -q 'WARN line ignored (no known key=value): turn_gap=off' && res "S roundabout_hold=2, turn_gap=off: refused, as before" PASS || { res "S roundabout_hold, turn_gap wrong value" FAIL; echo "$out" | grep 'WARN'; }
+printf 'roundabout_hold=0\nturn_gap=0\nturn_animation=0\n' > "$SF"; out=$(run)
+[[ -f $NH && ! -e $NG ]] && echo "$out" | grep -q 'turn gap:          turn_gap=0 has nothing to do (no turn animation' && res "S turn_gap=0 without the animation: nothing to do; roundabout_hold=0 counts for Audi's box too" PASS || { res "S turn_gap without animation" FAIL; ls $AC; echo "$out" | grep -E 'roundabout hold|turn gap'; }
+printf 'roundabout_hold=0\nturn_gap=0\nturn_box=0\nhud_navigation=0\n' > "$SF"; out=$(run)
+[[ ! -e $NH && ! -e $NG ]] && echo "$out" | grep -q 'roundabout hold:   roundabout_hold=0 has nothing to do (neither turn_box nor hud_navigation' && res "S roundabout_hold=0 without box and head-up display: nothing to do, file out" PASS || { res "S roundabout_hold without box and head-up display" FAIL; ls $AC; echo "$out" | grep -E 'roundabout hold|turn gap'; }
+printf 'turn_gap=0\n' > "$SF"; mkdir $NG; out=$(run)
+[[ -d $NG ]] && echo "$out" | grep -q "turn gap:          WARN $NG could not be written, the pause stays" && echo "$out" | awk 'NF { l = $0 } END { exit l !~ /^Done/ }' && res "S turn_gap=0, the file cannot be written: said, the run goes on" PASS || { res "S turn_gap not writable" FAIL; echo "$out" | grep 'turn gap'; echo "$out" | tail -2; }
+rmdir $NG
 printf 'turn_animation_rename=0\n' > "$SF"; out=$(run)
 [[ "$(cat $TA 2>/dev/null)" == 300 && ! -f $AC/komo_rename ]] && echo "$out" | grep -q 'window names:      OFF (turn_animation_rename=0' && res "S turn_animation_rename=0: the animation stays, Audi's windows keep their names" PASS || { res "S turn_animation_rename=0" FAIL; ls $AC; echo "$out" | grep -E 'turn animation|window names'; }
 printf 'turn_box=0\nhud_navigation=0\n' > "$SF"; out=$(run)
@@ -618,10 +640,12 @@ printf 'carplay_park_sensors=0\n' > "$SF"; out=$(run)
 [[ ! -f $RV && ! -f $PJ ]] && echo "$out" | grep -q 'park rear view:    ignored (park_reverse_view needs carplay_park_sensors=1 and its jar)' && echo "$out" | grep -q "park rear view:    OFF (removed $RV)" && res "S rear view without the parking rule: refused, marker removed" PASS || { res "S rear view without the rule" FAIL; echo "$out" | grep 'park'; }
 printf 'park_auto_camera=1\n' > "$SF"; out=$(run)
 [[ -f $RV && -f $AM && -f $PJ ]] || res "S precondition: rear view back on" FAIL
+: > $NH; : > $NG
 rm -f "$SD/park_sensors.txt" "$SD/park_auto_camera.txt" "$SD/park_reverse_view.txt" "$MOD_PATH/Backup/manifest.txt"; "$M" "$MOD_PATH/uninstall.sh" >/dev/null 2>&1
 [[ ! -f $PJ ]] && res "S uninstall removes the parking jar (no manifest)" PASS || res "S uninstall parking jar" FAIL
 [[ ! -f $AM ]] && res "S uninstall removes the automatic camera marker" PASS || res "S uninstall automatic camera marker" FAIL
 [[ ! -f $RV ]] && res "S uninstall removes the rear view marker" PASS || res "S uninstall rear view marker" FAIL
+[[ ! -e $NH && ! -e $NG ]] && res "S uninstall removes the files of roundabout_hold and turn_gap" PASS || res "S uninstall roundabout_hold, turn_gap" FAIL
 # carplay_phone: its own jar next to the Audi JAR, on by default on P2711/P2873 only
 FJ=/mnt/app/eso/hmi/lsd/jars/ClusterIntegration_Phone.jar
 rm -f "$SF"; out=$(run)
