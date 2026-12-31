@@ -149,6 +149,9 @@ for f in "$PKG"/Mods/ClusterIntegration/Update/aa_only/ClusterIntegration_Naviga
     [[ -f "$f" ]] || continue
     AA_JAR="$f" "$HERE/build_aa_jar.sh" "${STOCK_CLASSES:-$HOME/etron-stock/lsd}" "${ECJ_JAR:-$HOME/.cache/ecj-3.20.0.jar}" \
         || { echo "error: build_aa_jar.sh failed for ${f##*/}; set STOCK_CLASSES / ECJ_JAR (see modkit/build_aa_jar.sh)" >&2; exit 1; }
+    # no text in Audi's current-street field when a phone starts guiding, as in the sources
+    python3 "$HERE/patches/blank_startup_text.py" "$f" | sed 's/^/  /'
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || exit 1
 done
 # build_aa_jar.sh writes the parking and the phone jar into the tracked overlay
 # (modkit/Mods/ClusterIntegration/Update/audi/); the package took its copy of the

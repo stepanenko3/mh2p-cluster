@@ -117,6 +117,10 @@ On the e-tron the cockpit went black after Android Auto disconnected and stayed 
 
 The steering-wheel zoom is the same service in the other direction (`changeZoomLevel(int)` fires the HMI's `RemoteZoomView`, which drives the hidden Audi map); routing it to the phone's map is not done yet.
 
+### No text in the street field when guidance starts
+
+`initClusterDefaults()` in `CarPlayClusterIntegration` and `AndroidAutoClusterIntegration` of the released classes sends "(c)2026 fifthBro" and a web address to Audi's current-street field for 5 s, once per start. Our sources in `lsd/` send an empty string there. `modkit/patches/blank_startup_text.py` makes the Audi JAR do the same (four bytes in each of the two classes, everything else identical); `build_sd_package.sh` runs it after `build_aa_jar.sh`. The credits in the README and the docs stay. The release JAR for Porsche is not touched. Checked by calling the method from the JAR on a computer, not on a car yet.
+
 ### Changing the cockpit loading splash
 
 For about two seconds after Android Auto connects, while the H.264 decoder warms up, the cockpit shows a splash: in the release it is fifthBro's credit card (`modkit/splash/shipped_fifthbro_1280x720.png`). It is compiled into the `cluster` daemon as a zlib stream (`src/boot_canim_data.h`, the PCM's "canim" format: a 56-byte header and raw RGB pixels), and there is no QNX toolchain here to rebuild the daemon, so `modkit/splash/canim_tool.py` swaps the stream inside the shipped binary instead: a same-length overwrite at the stream's one offset, padded with zeros (the daemon's `uncompress()` stops at the stream's own end marker, so the length constant in the code stays right), verified by decompressing the patched file. Nothing else in the binary changes; re-encoding the shipped image gives a byte-identical binary.
