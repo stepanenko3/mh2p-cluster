@@ -9,6 +9,11 @@
  * box empty between the turns until the MMI restarted). Making a window takes
  * 150 ms, the time in which the navigation finishes in the case "gap".
  *
+ * "mirror" and "mirrorplain" (Audi's windows found and standing still): are
+ * they copied only when they changed? "mirrorplain" has no annotation row that
+ * counts Audi's frames. "selfcheck" and "selfcheckown": is display 2 read
+ * while our turn is up only where Audi's window could take the box back?
+ *
  * Copyright (c) 2026 CrEaK (https://github.com/CrEaK). GPL-3.0-or-later.
  */
 #include <stdio.h>
@@ -52,18 +57,26 @@ static const struct step again[] = {    /* closed and made anew; before that, th
     { 0.70, 4, SCREEN_EVENT_CREATE, "60", DM, 0 }, { 0.71, 4, SCREEN_EVENT_CLOSE, "60", DM, 0 },
     { 0.90, 0, SCREEN_EVENT_CLOSE, "20", NAV, 0 }, { 0.90, 1, SCREEN_EVENT_CLOSE, "60", NAV, 0 },
     { 1.10, 2, SCREEN_EVENT_CREATE, "A20", NAV, 0 }, { 1.10, 3, SCREEN_EVENT_CREATE, "A60", NAV, 0 }, { -1, 0, 0, 0, 0, 0 } };
+static const struct step mirror[] = {   /* not earlier: a window from before the context is not told here (see screen_create_context) */
+    { 0.30, 0, SCREEN_EVENT_CREATE, "A20", NAV, 0 }, { 0.30, 1, SCREEN_EVENT_CREATE, "A60", NAV, 0 }, { -1, 0, 0, 0, 0, 0 } };
+static const struct step own[] = {
+    { 0.30, 0, SCREEN_EVENT_CREATE, "20", NAV, 0 }, { 0.30, 1, SCREEN_EVENT_CREATE, "60", NAV, 0 }, { -1, 0, 0, 0, 0, 0 } };
 static const struct step nohud[] = {
     { 0.30, 0, SCREEN_EVENT_CREATE, "A20", NAV, 0 }, { -1, 0, 0, 0, 0, 0 } };
 
 static const struct { const char *name; const struct step *s; int hud; } cases[] = {
     { "gap", gap, 1 }, { "hudgap", hudgap, 1 }, { "hudfirst", hudfirst, 1 }, { "silent", silent, 1 },
-    { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 } };
+    { "late", late, 1 }, { "again", again, 1 }, { "nohud", nohud, 0 }, { "mirror", mirror, 1 },
+    { "mirrorplain", mirror, 1 }, { "selfcheck", mirror, 1 }, { "selfcheckown", own, 1 } };
 
 static const struct step *g_steps;
 static int g_next = 0;
 static struct _screen_window g_w[8];
 static struct _screen_context *g_ctxs[16];
 static double g_t0;
+static int g_posts[2], g_display_reads = 0;     /* our windows "20" and "60" posted; display 2 read */
+static screen_window_t g_posted[2];
+static struct _screen_display { int id; } g_disp2 = { 2 };
 
 static double now(void) {
     struct timespec t;
@@ -88,8 +101,9 @@ static void play(void) {
         const struct step *s = &g_steps[g_next++];
         struct _screen_window *w = &g_w[s->win];
         if (s->type == SCREEN_EVENT_CREATE) {
-            w->sz[0] = 858; w->sz[1] = 322;
-            alloc_buf(&w->buf[0], 858, 322);
+            int hud = s->win == 1 || s->win >= 3;
+            w->sz[0] = hud ? 480 : 858; w->sz[1] = hud ? 240 : 322;
+            alloc_buf(&w->buf[0], w->sz[0], w->sz[1]);
         }
         w->alive = s->type != SCREEN_EVENT_CLOSE;
         w->pid = s->pid;
@@ -156,9 +170,24 @@ int screen_get_window_property_pv(screen_window_t w, int p, void **v) {
     v[0] = &w->buf[0]; v[1] = &w->buf[1];
     return 0;
 }
-int screen_get_context_property_iv(screen_context_t c, int p, int *v) { (void)c; (void)p; (void)v; return -1; }
-int screen_get_context_property_pv(screen_context_t c, int p, void **v) { (void)c; (void)p; (void)v; return -1; }
-int screen_get_display_property_iv(screen_display_t d, int p, int *v) { (void)d; (void)p; (void)v; return -1; }
+int screen_get_context_property_iv(screen_context_t c, int p, int *v) {
+    (void)c;
+    if (p != SCREEN_PROPERTY_DISPLAY_COUNT) return -1;
+    *v = 1;
+    return 0;
+}
+int screen_get_context_property_pv(screen_context_t c, int p, void **v) {
+    (void)c;
+    if (p != SCREEN_PROPERTY_DISPLAYS) return -1;
+    *v = &g_disp2;
+    return 0;
+}
+int screen_get_display_property_iv(screen_display_t d, int p, int *v) {
+    if (p == SCREEN_PROPERTY_ID) *v = d->id;
+    else if (p == SCREEN_PROPERTY_SIZE) { v[0] = 1920; v[1] = 722; }
+    else return -1;
+    return 0;
+}
 int screen_create_pixmap(screen_pixmap_t *p, screen_context_t c) {
     (void)c;
     *p = (screen_pixmap_t)calloc(1, sizeof(struct _screen_pixmap));
@@ -186,8 +215,10 @@ int screen_get_buffer_property_iv(screen_buffer_t b, int p, int *v) {
     return 0;
 }
 int screen_read_window(screen_window_t w, screen_buffer_t b, int n, const int *r, int f) {
-    (void)b; (void)n; (void)r; (void)f;
-    return w->alive ? 0 : -1;
+    (void)n; (void)r; (void)f;
+    if (!w->alive || b->w != w->sz[0] || b->h != w->sz[1]) return -1;
+    memcpy(b->p, w->buf[0].p, (size_t)b->stride * (size_t)b->h);
+    return 0;
 }
 int screen_create_event(screen_event_t *p) { *p = (screen_event_t)calloc(1, sizeof(struct _screen_event)); return 0; }
 int screen_destroy_event(screen_event_t e) { free(e); return 0; }
@@ -212,12 +243,63 @@ int screen_get_event_property_pv(screen_event_t e, int p, void **v) {
     return 0;
 }
 int screen_post_window(screen_window_t w, screen_buffer_t b, int n, const int *r, int f) {
-    (void)w; (void)b; (void)n; (void)r; (void)f;
+    int hud = !strcmp(w->id, "60");
+    (void)b; (void)n; (void)r; (void)f;
+    g_posts[hud]++; g_posted[hud] = w;
     return 0;
 }
 int screen_read_display(screen_display_t d, screen_buffer_t b, int n, const int *r, int f) {
+    g_display_reads++;
     (void)d; (void)b; (void)n; (void)r; (void)f;
     return -1;
+}
+
+/* Audi draws: a small block in box and display, and its frame counted in the box's annotation row (bytes 3 and 4). */
+static void audi_draws(int plain, int value, int x, int y) {
+    int i, k;
+    for (i = 0; i < 2; i++) {
+        struct _screen_buffer *b = &g_w[i].buf[0];
+        for (k = 0; k < 8; k++) memset(b->p + (size_t)(y + k) * b->stride + (size_t)x * 4, value, 5 * 4);
+    }
+    if (!plain) {
+        unsigned char *row = g_w[0].buf[0].p + (size_t)320 * g_w[0].buf[0].stride;
+        row[2] = 0x41; row[1] = 0x0b; row[0] = 0x08; row[4 + 2]++; row[7 * 4 + 0] = 0x26;
+    }
+}
+static void turn_for(double s, void (*what)(void)) {
+    double t = now();
+    while (now() - t < s) { what(); nap(30); }
+}
+static void mirrors(void) { box_output_mirror(); hud_output_mirror(); }
+static unsigned char g_turn[288 * 160 * 4];
+static void turns(void) { box_output_post_picture(g_turn, 288, 160); hud_output_post_picture(g_turn, 288, 160); }
+static int shown(int x, int y, int value) {     /* is the block in both of our windows? */
+    int i;
+    for (i = 0; i < 2; i++)
+        if (!g_posted[i] || g_posted[i]->buf[0].p[(size_t)y * g_posted[i]->buf[0].stride + (size_t)x * 4] != value) return 0;
+    return 1;
+}
+static int mirror_case(int plain) {
+    int bad = 0, i;
+    turn_for(0.5, mirrors);
+    audi_draws(plain, 90, 100, 101);
+    turn_for(0.2, mirrors);
+#define CHECK(c, ...) do { if (!(c)) { bad++; printf("FAIL %s: ", plain ? "mirrorplain" : "mirror"); printf(__VA_ARGS__); printf("\n"); } } while (0)
+    CHECK(shown(100, 101, 90), "Audi's picture is not in ours");
+    g_posts[0] = g_posts[1] = 0;
+    turn_for(3.0, mirrors);
+    CHECK(g_posts[0] <= 4 && g_posts[1] <= 4, "standing still for 3 s, copied %d (box) and %d (display) times", g_posts[0], g_posts[1]);
+    CHECK(g_posts[0] >= 1 && g_posts[1] >= 1, "not copied anew now and then: %d and %d", g_posts[0], g_posts[1]);
+    for (i = 0; i < 6; i++) {       /* each change is there at the next look */
+        audi_draws(plain, 100 + i, 40 + 60 * i, 60 + 21 * i);
+        turn_for(0.13, mirrors);
+        CHECK(shown(40 + 60 * i, 60 + 21 * i, 100 + i), "change %d does not show", i);
+    }
+    turn_for(0.2, turns);
+    CHECK(!shown(100, 101, 90), "our turn is not there");
+    turn_for(0.13, mirrors);        /* Audi's picture did not change, ours did */
+    CHECK(shown(100, 101, 90), "Audi's picture is not back after our turn");
+    return bad;
 }
 
 int main(int argc, char **argv) {
@@ -232,8 +314,20 @@ int main(int argc, char **argv) {
     g_t0 = now();
     screen_create_context(&ctx, SCREEN_APPLICATION_CONTEXT);
     hud_output_init(ctx);
-    if (box_output_init(ctx, "20", "/nonexistent/libarcore.so", 1) != 0) return 1;
-    while (now() - g_t0 < 3.5) { box_output_mirror(); hud_output_mirror(); nap(30); }
+    if (box_output_init(ctx, "20", argc > 2 ? argv[2] : "/nonexistent/libarcore.so", 1) != 0) return 1;
+    if (!strncmp(argv[1], "mirror", 6) || !strncmp(argv[1], "selfcheck", 9)) {
+        int plain = !strcmp(argv[1], "mirrorplain"), bad;
+        if (argv[1][0] == 'm') bad = mirror_case(plain);
+        else {
+            turn_for(0.5, mirrors);
+            turn_for(3.6, turns);
+            bad = argv[1][9] ? g_display_reads == 0 : g_display_reads != 0;
+            if (bad) printf("FAIL %s: display 2 read %d times\n", argv[1], g_display_reads);
+        }
+        if (!bad) printf("PASS %s\n", argv[1]);
+        return bad != 0;
+    }
+    while (now() - g_t0 < 3.5) { mirrors(); nap(30); }
     box = box_output_audi_pid() == NAV;
     hud = !hud_output_searching();
     printf("%s %s: box window %s, head-up display's %s\n", box && hud == cases[i].hud ? "PASS" : "FAIL", cases[i].name,

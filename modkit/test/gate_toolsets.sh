@@ -625,6 +625,23 @@ out=$(frunf uninstall.sh); rc=$?
 [[ $rc == 5 && "$(cat $AP/gal.real)" == GALBIN ]] && cmp -s $AP/gal "$MOD_PATH/gal" && echo "$out" | grep -q 'ERROR: mv gal.real -> gal failed; the wrapper stays' && echo "$out" | grep -q 'ERROR: uninstall incomplete, not restored: gal ' && [[ "$(lastline "$out")" == "Done, with errors." ]] && ! echo "$out" | grep -q '^Done\.$' && res "T uninstall, rename fails: wrapper and gal.real stay, named at the end, no bare Done., exit 5" PASS || { res "T uninstall, rename fails" "FAIL (rc=$rc)"; ls -l $AP; echo "$out" | grep -E 'ERROR|Done'; }
 out=$("$M" "$MOD_PATH/uninstall.sh" 2>&1); rc=$?
 [[ $rc == 0 && "$(cat $AP/gal)" == GALBIN && ! -e $AP/gal.real && "$(lastline "$out")" == "Done." ]] && res "T the next uninstall finishes: exit 0 and Done." PASS || res "T next uninstall (rc=$rc)" FAIL
+# the mod's other files: a copy that fails or comes out short leaves the file that was there, and the end of the log names it
+setup MH2p_ER_AUG35_P2873 none none ""; BK="$MOD_PATH/Backup"; AC=$AP/cluster; NJ=/mnt/app/eso/hmi/lsd/jars/ClusterIntegration_Navigation.jar; run >/dev/null
+gcfg() { awk -F: '$1 ~ /"'"$1"'"/ { gsub(/[ ,]/, "", $2); print $2; exit }' $AC/cluster_config.json; }
+[[ "$(gcfg enableFileHashing)" == false && "$(gcfg logFileSize)" == 5 ]] && res "T audi default: one cluster.log of 5 MB, no hashed copy" PASS || { res "T audi default: logs" FAIL; grep -E 'Hashing|logFileSize' $AC/cluster_config.json; }
+cp $AC/gal_cluster.so "$SCR/old.so"; cp $NJ "$SCR/old.jar"; printf 'a newer build of the hook\n' > "$MOD_PATH/gal_cluster.so"; printf 'a newer jar\n' > "$MOD_PATH/aa_only/ClusterIntegration_Navigation.jar"
+SHORT='for a in "$@"; do s="$d"; d="$a"; done; case "$d" in */gal_cluster.so|*/gal_cluster.so.new|*/jars/ClusterIntegration_Navigation.jar|*/jars/ClusterIntegration_Navigation.jar.new) /usr/bin/head -c 5 "$s" > "$d"; exit 0 ;; esac; exec "$REAL" "$@"'
+faultdir; faultcmd cp "$SHORT"; out=$(frunf install.sh); rc=$?
+[[ $rc == 5 ]] && cmp -s $AC/gal_cluster.so "$SCR/old.so" && cmp -s $NJ "$SCR/old.jar" && ! ls $AC/*.new /mnt/app/eso/hmi/lsd/jars/*.new >/dev/null 2>&1 && echo "$out" | grep -q "ERROR: install incomplete, not installed: ClusterIntegration_Navigation.jar gal_cluster.so " && [[ "$(lastline "$out")" == "Done, with errors." ]] && res "T install, copies come out short: hook and jar stay as they were, named at the end, exit 5" PASS || { res "T install, short copies" "FAIL (rc=$rc)"; ls -l $AC/gal_cluster.so* $NJ*; echo "$out" | grep -E 'ERROR|Done'; }
+faultdir; faultcmd cp 'for a in "$@"; do d="$a"; done; case "$d" in */Backup/gal_cluster.so.backup.*) exit 1 ;; esac; exec "$REAL" "$@"'; out=$(frunf install.sh); rc=$?
+[[ $rc == 5 ]] && cmp -s $AC/gal_cluster.so "$SCR/old.so" && cmp -s $NJ "$MOD_PATH/aa_only/ClusterIntegration_Navigation.jar" && echo "$out" | grep -q "ERROR: install incomplete, not installed: gal_cluster.so " && res "T install, the card takes no backup: the file stays, named at the end, exit 5" PASS || { res "T install, no backup" "FAIL (rc=$rc)"; echo "$out" | grep -E 'ERROR|Done'; }
+out=$(run); rc=$?; [[ $rc == 0 && "$(lastline "$out")" == "Done." ]] && cmp -s $AC/gal_cluster.so "$MOD_PATH/gal_cluster.so" && res "T the next run installs them, ends with Done." PASS || res "T next run installs the files (rc=$rc)" FAIL
+# uninstall with a card that takes nothing: the mod's own files go all the same
+faultdir; faultcmd cp 'for a in "$@"; do d="$a"; done; case "$d" in */Backup/*) exit 1 ;; esac; exec "$REAL" "$@"'; out=$(frunf uninstall.sh); rc=$?
+[[ $rc == 0 && ! -e $AC && ! -e $NJ && "$(cat $AP/gal)" == GALBIN ]] && echo "$out" | grep -q "WARN: no copy of $NJ on the card" && [[ "$(lastline "$out")" == "Done." ]] && res "T uninstall, the card is full: the mod's files go without a copy" PASS || { res "T uninstall, full card" "FAIL (rc=$rc)"; ls $AC $NJ; echo "$out" | tail -4; }
+run >/dev/null; faultdir; faultcmd rm 'for a in "$@"; do d="$a"; done; [[ "$d" == */ClusterIntegration_Navigation.jar ]] && exit 1; exec "$REAL" "$@"'; out=$(frunf uninstall.sh); rc=$?
+[[ $rc == 5 && -e $NJ && ! -e $AC ]] && echo "$out" | grep -q "ERROR: uninstall incomplete, still on the unit: $NJ " && [[ "$(lastline "$out")" == "Done, with errors." ]] && res "T uninstall, a file that cannot be removed is named at the end, exit 5" PASS || { res "T uninstall, file stays" "FAIL (rc=$rc)"; echo "$out" | tail -4; }
+rm -f "$SCR/old.so" "$SCR/old.jar"
 # an install that was cut short after the copy: gal.real is there, gal is still the same program
 setup MH2p_ER_AUG35_P2873 none none ""; BK="$MOD_PATH/Backup"; cp -p $AP/gal $AP/gal.real; out=$(run); rc=$?
 [[ $rc == 0 && "$(head -1 $AP/gal)" == '#!/bin/ksh' && "$(cat $AP/gal.real)" == GALBIN ]] && echo "$out" | grep -q "resume install:    $AP/gal.real is the unit's program already" && res "T resume: gal.real next to the same program, the wrapper goes in" PASS || { res "T resume" "FAIL (rc=$rc)"; echo "$out" | grep -E 'resume|wrapper|ERROR'; }
@@ -690,9 +707,9 @@ printf '#!/bin/sh\necho "daemon-stub $*"\nsleep 20\n' > "$MOD_PATH/aa_only/clust
 printf '#!/bin/sh\nexit 0\n' > /mnt/app/eso/bin/apps/gal.real; chmod 755 /mnt/app/eso/bin/apps/gal.real /mnt/app/eso/bin/apps/cluster/cluster
 pkill -f '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon' 2>/dev/null; rm -f /tmp/gal_preload.log
 PATH="$SCR/stubs:$PATH" mksh /mnt/app/eso/bin/apps/gal >/dev/null 2>&1; sleep 1
-grep -q 'cluster daemon: not running, started by the gal wrapper' /tmp/gal_preload.log && pgrep -f 'cluster daemon verbose=2' >/dev/null && res "O wrapper starts a missing daemon" PASS || { res "O wrapper starts a missing daemon" FAIL; cat /tmp/gal_preload.log; }
+grep -q 'cluster daemon: not running, started by the gal wrapper' /tmp/gal_preload.log && pgrep -f '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon' >/dev/null && res "O wrapper starts a missing daemon" PASS || { res "O wrapper starts a missing daemon" FAIL; cat /tmp/gal_preload.log; }
 PATH="$SCR/stubs:$PATH" mksh /mnt/app/eso/bin/apps/gal >/dev/null 2>&1; sleep 1
-[[ $(grep -c 'started by the gal wrapper' /tmp/gal_preload.log) -eq 1 && $(pgrep -fc 'cluster daemon verbose=2') -le 2 ]] && res "O running daemon not started twice" PASS || { res "O daemon not started twice" FAIL; grep -c 'started by' /tmp/gal_preload.log; pgrep -fa 'cluster daemon'; }
+[[ $(grep -c 'started by the gal wrapper' /tmp/gal_preload.log) -eq 1 && $(pgrep -fc '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon') -eq 1 ]] && res "O running daemon not started twice" PASS || { res "O daemon not started twice" FAIL; grep -c 'started by' /tmp/gal_preload.log; pgrep -fa 'cluster daemon'; }
 pkill -f '^/bin/sh /mnt/app/eso/bin/apps/cluster/cluster daemon' 2>/dev/null; pkill -f '^sleep 20$' 2>/dev/null
 rm -rf /mnt/app /fs /ifs "$SCR/jarsrc" /tmp/gal_preload.log
 echo "=== T: Android Auto in gal (aa_nav.so: view insets, arrival trial)"

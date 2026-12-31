@@ -22,14 +22,22 @@ for d in /mnt/app /fs /ifs; do
 done
 "$HERE/setup_env.sh" "$WORK" || exit 1
 fails=0
-echo "### install gate / rollback (full toolset, mksh on PATH)"
-bash "$HERE/gate_install_gate.sh" "$WORK" "$REPO" | grep -E 'PASS|FAIL' ; fails=$((fails + $(bash "$HERE/gate_install_gate.sh" "$WORK" "$REPO" 2>&1 | grep -c FAIL)))
-echo "### config overrides / diag / manifest (full toolset)"
-out=$(bash "$HERE/gate_overrides.sh" "$WORK" "$REPO" 2>&1); echo "$out" | grep -E 'PASS|FAIL'; fails=$((fails + $(echo "$out" | grep -c FAIL)))
-for set in $SETS; do
-    echo "### simulated toolset: $set"
-    out=$(bash "$HERE/gate_toolsets.sh" "$WORK" "$REPO" "$set" 2>&1); echo "$out" | grep -E 'PASS|FAIL' | grep -v '^    |'; fails=$((fails + $(echo "$out" | grep -c FAIL)))
-done
+# gate TITLE SCRIPT [toolset]: shows the PASS and FAIL lines. A gate that stops
+# in the middle, or says nothing at all, counts as a failure as well: only the
+# FAIL lines were counted once, and a broken gate passed.
+gate() {
+    local out rc n
+    echo "### $1"
+    out=$(bash "$HERE/$2" "$WORK" "$REPO" ${3:+"$3"} 2>&1); rc=$?
+    echo "$out" | grep -E 'PASS|FAIL' | grep -v '^    |'
+    n=$(echo "$out" | grep -c FAIL); fails=$((fails + n))
+    if [[ $rc -ne 0 ]] || ! echo "$out" | grep -q PASS; then
+        echo "$2 ${3:-} did not run to its end (exit $rc) FAIL"; echo "$out" | tail -5; fails=$((fails + 1))
+    fi
+}
+gate "install gate / rollback (full toolset, mksh on PATH)" gate_install_gate.sh
+gate "config overrides / diag / manifest (full toolset)" gate_overrides.sh
+for set in $SETS; do gate "simulated toolset: $set" gate_toolsets.sh "$set"; done
 rm -rf /mnt/app /fs /ifs
 echo "### total FAIL lines: $fails"
 [[ $fails -eq 0 ]]
